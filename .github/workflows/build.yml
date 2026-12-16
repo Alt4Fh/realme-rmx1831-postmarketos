@@ -10,7 +10,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Maximize free disk space
@@ -25,11 +25,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            git openssl python3 python3-pip qemu-user-binfmt binfmt-support
+            git openssl python3 python3-pip
           sudo modprobe binfmt_misc || true
           if ! mount | grep -q /proc/sys/fs/binfmt_misc; then
             sudo mount -t binfmt_misc none /proc/sys/fs/binfmt_misc || true
           fi
+          # Remove any host-registered qemu-aarch64 binfmt so pmbootstrap
+          # registers Alpine's static qemu-aarch64 inside the chroot.
+          if [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+            echo -1 | sudo tee /proc/sys/fs/binfmt_misc/qemu-aarch64 >/dev/null
+          fi
+          ls -la /proc/sys/fs/binfmt_misc/ || true
 
       - name: Install pmbootstrap and clone pmaports
         run: |
@@ -38,9 +44,22 @@ jobs:
           git clone --depth=1 https://gitlab.nura.eco/nura/pmaports.git "$RUNNER_TEMP/pmaports"
           cp -a device/testing/* "$RUNNER_TEMP/pmaports/device/testing/"
 
+      - name: Cache pmbootstrap distfiles and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/pmbootstrap_work/cache_distfiles
+            ${{ runner.temp }}/pmbootstrap_work/cache_ccache_x86_64
+          key: pmb-cache-${{ hashFiles('device/testing/*/APKBUILD') }}
+          restore-keys: |
+            pmb-cache-
+
       - name: Configure pmbootstrap
         run: |
           mkdir -p "$HOME/.config" "$RUNNER_TEMP/pmbootstrap_work"
+          if [ -d "$RUNNER_TEMP/pmbootstrap_work/cache_ccache_x86_64" ]; then
+            sudo chown -R 12345:12345 "$RUNNER_TEMP/pmbootstrap_work/cache_ccache_x86_64"
+          fi
           echo 9 > "$RUNNER_TEMP/pmbootstrap_work/version"
           cat <<EOF > "$HOME/.config/pmbootstrap_v3.cfg"
           [pmbootstrap]
