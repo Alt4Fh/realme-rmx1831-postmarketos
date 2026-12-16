@@ -1,0 +1,46 @@
+From: Altaf <altaf@postmarketos.org>
+Subject: [PATCH] Input: mtk-pmic-keys: fix MT6358 TOP_RST_MISC long-press reset bitmasks
+
+On MT6358, TOP_RST_MISC (0x14c) uses BIT(8) for RG_HOMEKEY_RST_EN,
+BIT(9) for RG_PWRKEY_RST_EN, BIT(10) for RG_PWRRST_TMR_DIS, and
+GENMASK(13, 12) for RG_PWRKEY_RST_TD (same layout as MT6331), not
+the MT6323/MT6397 BIT(5)/BIT(6)/GENMASK(9, 8) masks. Clear
+RG_PWRRST_TMR_DIS as well when long-press reset is enabled so holding
+the power key performs a hardware PMIC reset even during a kernel lockup.
+
+--- a/drivers/input/keyboard/mtk-pmic-keys.c
++++ b/drivers/input/keyboard/mtk-pmic-keys.c
+@@ -55,6 +55,7 @@
+ 	const struct mtk_pmic_keys_regs keys_regs[MTK_PMIC_MAX_KEY_COUNT];
+ 	u32 pmic_rst_reg;
+ 	u32 rst_lprst_mask; /* Long-press reset timeout bitmask */
++	u32 rst_tmr_dis_mask; /* Timer disable bitmask (must clear to enable) */
+ 	bool key_release_irq;
+ };
+ 
+@@ -110,13 +111,14 @@
+ 	.keys_regs[MTK_PMIC_PWRKEY_INDEX] =
+ 		MTK_PMIC_KEYS_REGS(MT6358_TOPSTATUS,
+ 				   0x2, MT6358_PSC_TOP_INT_CON0, 0x5,
+-				   MTK_PMIC_PWRKEY_RST),
++				   MTK_PMIC_MT6331_PWRKEY_RST),
+ 	.keys_regs[MTK_PMIC_HOMEKEY_INDEX] =
+ 		MTK_PMIC_KEYS_REGS(MT6358_TOPSTATUS,
+ 				   0x8, MT6358_PSC_TOP_INT_CON0, 0xa,
+-				   MTK_PMIC_HOMEKEY_RST),
++				   MTK_PMIC_MT6331_HOMEKEY_RST),
+ 	.pmic_rst_reg = MT6358_TOP_RST_MISC,
+-	.rst_lprst_mask = MTK_PMIC_RST_DU_MASK,
++	.rst_lprst_mask = MTK_PMIC_MT6331_RST_DU_MASK,
++	.rst_tmr_dis_mask = BIT(10),
+ 	.key_release_irq = true,
+ };
+ 
+@@ -188,6 +190,7 @@
+ 
+ 	case LP_ONEKEY:
+ 		value |= kregs_pwr->rst_en_mask;
++		mask |= regs->rst_tmr_dis_mask;
+ 		fallthrough;
+ 
+ 	case LP_DISABLE:

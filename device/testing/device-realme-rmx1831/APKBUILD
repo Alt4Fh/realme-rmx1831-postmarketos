@@ -1,0 +1,52 @@
+# Reference: <https://postmarketos.org/devicepkg>
+maintainer=""
+pkgname=device-realme-rmx1831
+pkgdesc="Realme U1"
+pkgver=1
+pkgrel=18
+url="https://postmarketos.org"
+license="MIT"
+arch="aarch64"
+options="!check !archcheck"
+depends="
+	firmware-realme-rmx1831
+	linux-postmarketos-mediatek-mt6771
+	mkbootimg
+	postmarketos-base
+	reboot-mode
+	wireless-regdb
+"
+makedepends="devicepkg-dev"
+subpackages="$pkgname-openrc"
+source="
+	deviceinfo
+	kernel-cmdline.conf
+	mtk-wifi.initd
+	wmt_loader.c
+"
+
+build() {
+	devicepkg_build $startdir $pkgname
+	${CC:-gcc} $CFLAGS $LDFLAGS -O2 -Wall -Wextra \
+		"$srcdir"/wmt_loader.c -o "$srcdir"/wmt_loader
+}
+
+package() {
+	devicepkg_package $startdir $pkgname
+	install -Dm755 "$srcdir"/wmt_loader "$pkgdir"/usr/bin/wmt_loader
+}
+
+openrc() {
+	install_if="$pkgname=$pkgver-r$pkgrel openrc"
+	install="$subpkgname.post-install $subpkgname.post-upgrade"
+	depends="openrc"
+
+	install -Dm755 "$srcdir"/mtk-wifi.initd "$subpkgdir"/etc/init.d/mtk-wifi
+}
+
+sha512sums="
+4c38c13429679a23e5a05eee72d73be25af0a40aa8f79a85f7df545d12bb702db050db20375fd7aa1cd012a255d247852005a869aeef3791ee5f946a14aabfaa  deviceinfo
+8b9a1a3f2bbb1ba8e9edae4686e0341e4cd34dc5f389513a475927541fd04b440cf45ea904b7d2f28e0fb306a5277ff712db43405658b7c1ddfcfe80588d9b7e  kernel-cmdline.conf
+6a5e6251935891eda797db0e4aaca1f0db88c4f89bd54f9d45a1bfebe25ab885093d19f6b2c7bde6cd4262bdf9ab96d999203ca55d4ebccda5a9639c853d07f2  mtk-wifi.initd
+744b9043234a9d40c67dda81b286c5c0deb27b40f796ae5c7f3f5fb9e93ff6655c8a86fa41ea8c89539508e82f95721c4d07509a797a933276eb3023c0da31d7  wmt_loader.c
+"

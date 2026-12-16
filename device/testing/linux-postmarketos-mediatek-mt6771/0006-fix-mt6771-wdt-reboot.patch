@@ -1,0 +1,179 @@
+From: Altaf <altaf@postmarketos.org>
+Subject: [PATCH] watchdog: mtk_wdt: raise restart priority, match MT6771 SWRST, unconditional HW WDT
+
+On MT6771 devices (e.g. Realme U1), PSCI SYSTEM_RESET (prio 129) hangs
+instead of rebooting, and raw WDT_SWRST_KEY can also stall if DDR_RESERVE
+is set or AUTO_START (bypass power key) is cleared. In addition, leaving
+pretimeout (IRQ_EN | DUAL_EN) active causes HW watchdog expiry to stall
+if the CPU locks up with IRQs blocked.
+
+1. Raise mtk_wdt restart priority to 255 to run before PSCI.
+2. Clear DDR_RESERVE/IRQ/IRQ_LEVEL_EN/DUAL/EN and set EXRST_EN | AUTO_START
+   (matching MediaTek MT6771 wdt_v2) before issuing WDT_SWRST_KEY.
+3. In mtk_wdt_start(), enforce EXRST_EN (unless disabled) and AUTO_START
+   and clear DDR_RESERVE/IRQ_LEVEL_EN; default pretimeout to 0 so HW WDT
+   unconditionally resets the SoC on expiry even during hard lockups.
+4. Keep a 5s hardware WDT safety net armed across SYS_DOWN (SYS_RESTART)
+   while stopping the WDT on SYS_HALT / SYS_POWER_OFF.
+
+--- a/drivers/watchdog/mtk_wdt.c
++++ b/drivers/watchdog/mtk_wdt.c
+@@ -28,6 +28,8 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/reset-controller.h>
++#include <linux/limits.h>
++#include <linux/reboot.h>
+ #include <linux/types.h>
+ #include <linux/watchdog.h>
+ #include <linux/interrupt.h>
+@@ -49,7 +51,9 @@
+ #define WDT_MODE_EXRST_EN	(1 << 2)
+ #define WDT_MODE_IRQ_EN		(1 << 3)
+ #define WDT_MODE_AUTO_START	(1 << 4)
++#define WDT_MODE_IRQ_LEVEL_EN	(1 << 5)
+ #define WDT_MODE_DUAL_EN	(1 << 6)
++#define WDT_MODE_DDR_RESERVE	(1 << 7)
+ #define WDT_MODE_CNT_SEL	(1 << 8)
+ #define WDT_MODE_KEY		0x22000000
+ 
+@@ -74,6 +78,7 @@
+ 	void __iomem *wdt_base;
+ 	spinlock_t lock; /* protects WDT_SWSYSRST reg */
+ 	struct reset_controller_dev rcdev;
++	struct notifier_block reboot_nb;
+ 	bool disable_wdt_extrst;
+ 	bool reset_by_toprgu;
+ 	bool has_swsysrst_en;
+@@ -225,24 +230,44 @@
+ 	return ret;
+ }
+ 
++static int mtk_wdt_start(struct watchdog_device *wdt_dev);
++
+ static int mtk_wdt_restart(struct watchdog_device *wdt_dev,
+ 			   unsigned long action, void *data)
+ {
+ 	struct mtk_wdt_dev *mtk_wdt = watchdog_get_drvdata(wdt_dev);
+ 	void __iomem *wdt_base;
+-	u32 reg;
++	u32 orig_mode, reg;
+ 
+ 	wdt_base = mtk_wdt->wdt_base;
+-
+-	/* Enable reset in order to issue a system reset instead of an IRQ */
+-	reg = readl(wdt_base + WDT_MODE);
+-	reg &= ~WDT_MODE_IRQ_EN;
++	orig_mode = readl(wdt_base + WDT_MODE);
++	pr_emerg("mtk_wdt_restart: orig_mode=0x%x cmd=%s\n",
++		 orig_mode, data ? (const char *)data : "(null)");
++
++	writel(WDT_RST_RELOAD, wdt_base + WDT_RST);
++
++	/* Clear DDR_RESERVE/IRQ/DUAL/EN and match stock MT6771 EXTEN + AUTO_START */
++	reg = orig_mode;
++	reg &= ~(WDT_MODE_EN | WDT_MODE_IRQ_EN | WDT_MODE_IRQ_LEVEL_EN |
++		 WDT_MODE_DUAL_EN | WDT_MODE_DDR_RESERVE);
++	reg |= WDT_MODE_EXRST_EN | WDT_MODE_AUTO_START;
+ 	writel(reg | WDT_MODE_KEY, wdt_base + WDT_MODE);
++	udelay(100);
+ 
+-	while (1) {
+-		writel(WDT_SWRST_KEY, wdt_base + WDT_SWRST);
+-		mdelay(5);
+-	}
++	writel(WDT_SWRST_KEY, wdt_base + WDT_SWRST);
++	mdelay(200);
++
++	/* Fallback: if SWRST did not reset the SoC, arm 2s HW WDT expiry */
++	pr_emerg("mtk_wdt_restart: SWRST did not reset (mode=0x%x), arming 2s HW WDT\n",
++		 readl(wdt_base + WDT_MODE));
++	reg = (orig_mode & ~(WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN | WDT_MODE_DDR_RESERVE))
++		| WDT_MODE_KEY;
++	writel(reg, wdt_base + WDT_MODE);
++	wdt_dev->timeout = 2;
++	mtk_wdt_start(wdt_dev);
++
++	while (1)
++		cpu_relax();
+ 
+ 	return 0;
+ }
+@@ -324,12 +349,16 @@
+ 		return ret;
+ 
+ 	reg = ioread32(wdt_base + WDT_MODE);
++	reg &= ~(WDT_MODE_IRQ_LEVEL_EN | WDT_MODE_DDR_RESERVE);
+ 	if (wdt_dev->pretimeout)
+ 		reg |= (WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN);
+ 	else
+ 		reg &= ~(WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN);
+ 	if (mtk_wdt->disable_wdt_extrst)
+ 		reg &= ~WDT_MODE_EXRST_EN;
++	else
++		reg |= WDT_MODE_EXRST_EN;
++	reg |= WDT_MODE_AUTO_START;
+ 	if (mtk_wdt->reset_by_toprgu)
+ 		reg |= WDT_MODE_CNT_SEL;
+ 	reg |= (WDT_MODE_EN | WDT_MODE_KEY);
+@@ -395,6 +424,26 @@
+ 	.restart	= mtk_wdt_restart,
+ };
+ 
++static int mtk_wdt_reboot_notifier(struct notifier_block *nb,
++				   unsigned long code, void *data)
++{
++	struct mtk_wdt_dev *mtk_wdt =
++		container_of(nb, struct mtk_wdt_dev, reboot_nb);
++
++	pr_emerg("mtk_wdt_reboot_notifier: code=%lu mode=0x%x\n",
++		 code, readl(mtk_wdt->wdt_base + WDT_MODE));
++
++	if (code == SYS_DOWN) {
++		mtk_wdt->wdt_dev.timeout = 5;
++		mtk_wdt_start(&mtk_wdt->wdt_dev);
++	} else if (code == SYS_HALT || code == SYS_POWER_OFF) {
++		if (watchdog_hw_running(&mtk_wdt->wdt_dev))
++			mtk_wdt_stop(&mtk_wdt->wdt_dev);
++	}
++
++	return NOTIFY_DONE;
++}
++
+ static int mtk_wdt_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -420,7 +469,7 @@
+ 			return err;
+ 
+ 		mtk_wdt->wdt_dev.info = &mtk_wdt_pt_info;
+-		mtk_wdt->wdt_dev.pretimeout = WDT_MAX_TIMEOUT / 2;
++		mtk_wdt->wdt_dev.pretimeout = 0;
+ 	} else {
+ 		if (irq != -ENXIO)
+ 			return irq;
+@@ -436,17 +485,22 @@
+ 
+ 	watchdog_init_timeout(&mtk_wdt->wdt_dev, timeout, dev);
+ 	watchdog_set_nowayout(&mtk_wdt->wdt_dev, nowayout);
+-	watchdog_set_restart_priority(&mtk_wdt->wdt_dev, 128);
++	watchdog_set_restart_priority(&mtk_wdt->wdt_dev, 255);
+ 
+ 	watchdog_set_drvdata(&mtk_wdt->wdt_dev, mtk_wdt);
+ 
+ 	mtk_wdt_init(&mtk_wdt->wdt_dev);
+ 
+-	watchdog_stop_on_reboot(&mtk_wdt->wdt_dev);
+ 	err = devm_watchdog_register_device(dev, &mtk_wdt->wdt_dev);
+ 	if (unlikely(err))
+ 		return err;
+ 
++	mtk_wdt->reboot_nb.notifier_call = mtk_wdt_reboot_notifier;
++	mtk_wdt->reboot_nb.priority = INT_MAX;
++	err = devm_register_reboot_notifier(dev, &mtk_wdt->reboot_nb);
++	if (err)
++		dev_warn(dev, "Failed to register reboot notifier: %d\n", err);
++
+ 	dev_info(dev, "Watchdog enabled (timeout=%d sec, nowayout=%d)\n",
+ 		 mtk_wdt->wdt_dev.timeout, nowayout);
+ 

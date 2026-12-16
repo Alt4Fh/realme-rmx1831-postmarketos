@@ -1,0 +1,182 @@
+--- a/drivers/iio/light/stk3310.c
++++ b/drivers/iio/light/stk3310.c
+@@ -54,6 +54,7 @@
+ #define STK3311S34_CHIP_ID_VAL			0x1E
+ #define STK3311X_CHIP_ID_VAL			0x12
+ #define STK3335_CHIP_ID_VAL			0x51
++#define STK3332_CHIP_ID_VAL			0x53
+ #define STK3310_PSINT_EN			0x01
+ #define STK3310_PS_MAX_VAL			0xFFFF
+ 
+@@ -102,6 +103,7 @@
+ 	STK3311X_CHIP_ID_VAL,
+ 	STK3311_CHIP_ID_VAL,
+ 	STK3335_CHIP_ID_VAL,
++	STK3332_CHIP_ID_VAL,
+ };
+ 
+ /* Estimate maximum proximity values with regard to measurement scale. */
+@@ -769,6 +771,7 @@
+ 	{ .name = "STK3013" },
+ 	{ .name = "STK3310" },
+ 	{ .name = "STK3311" },
++	{ .name = "STK3332" },
+ 	{ .name = "STK3335" },
+ 	{ }
+ };
+@@ -787,6 +790,7 @@
+ 	{ .compatible = "sensortek,stk3013", },
+ 	{ .compatible = "sensortek,stk3310", },
+ 	{ .compatible = "sensortek,stk3311", },
++	{ .compatible = "sensortek,stk3332", },
+ 	{ .compatible = "sensortek,stk3335", },
+ 	{ }
+ };
+--- a/drivers/iio/accel/st_accel_spi.c
++++ b/drivers/iio/accel/st_accel_spi.c
+@@ -100,6 +100,10 @@
+ 		.data = LIS302DL_ACCEL_DEV_NAME,
+ 	},
+ 	{
++		.compatible = "st,lis2hh12",
++		.data = LIS2HH12_ACCEL_DEV_NAME,
++	},
++	{
+ 		.compatible = "st,lsm303c-accel",
+ 		.data = LSM303C_ACCEL_DEV_NAME,
+ 	},
+@@ -164,6 +168,7 @@
+ 	{ .name = LIS3DHH_ACCEL_DEV_NAME },
+ 	{ .name = LIS3DE_ACCEL_DEV_NAME },
+ 	{ .name = LIS302DL_ACCEL_DEV_NAME },
++	{ .name = LIS2HH12_ACCEL_DEV_NAME },
+ 	{ .name = LSM303C_ACCEL_DEV_NAME },
+ 	{ .name = IIS328DQ_ACCEL_DEV_NAME },
+ 	{ }
+--- a/drivers/iio/accel/st_accel_core.c
++++ b/drivers/iio/accel/st_accel_core.c
+@@ -89,6 +89,40 @@
+ 	IIO_CHAN_SOFT_TIMESTAMP(3)
+ };
+ 
++#define ST_ACCEL_LIS2HH12_CHANNEL(index, ch2, addr) \
++{ \
++	.type = IIO_ACCEL, \
++	.modified = 1, \
++	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW), \
++	.info_mask_shared_by_type = BIT(IIO_CHAN_INFO_SCALE), \
++	.info_mask_shared_by_all = BIT(IIO_CHAN_INFO_SAMP_FREQ), \
++	.scan_index = index, \
++	.channel2 = ch2, \
++	.address = addr, \
++	.scan_type = { \
++		.sign = 's', \
++		.realbits = 16, \
++		.shift = 0, \
++		.storagebits = 16, \
++		.endianness = IIO_LE, \
++	}, \
++	.ext_info = st_accel_mount_matrix_ext_info, \
++}
++
++/*
++ * Expose shared in_accel_scale (for userspace consumers such as Catacomb)
++ * alongside LIS2HH12's 3-wire SPI configuration.
++ */
++static const struct iio_chan_spec st_accel_lis2hh12_channels[] = {
++	ST_ACCEL_LIS2HH12_CHANNEL(ST_SENSORS_SCAN_X, IIO_MOD_X,
++				  ST_ACCEL_DEFAULT_OUT_X_L_ADDR),
++	ST_ACCEL_LIS2HH12_CHANNEL(ST_SENSORS_SCAN_Y, IIO_MOD_Y,
++				  ST_ACCEL_DEFAULT_OUT_Y_L_ADDR),
++	ST_ACCEL_LIS2HH12_CHANNEL(ST_SENSORS_SCAN_Z, IIO_MOD_Z,
++				  ST_ACCEL_DEFAULT_OUT_Z_L_ADDR),
++	IIO_CHAN_SOFT_TIMESTAMP(3)
++};
++
+ static const struct iio_chan_spec st_accel_16bit_channels[] = {
+ 	ST_SENSORS_LSM_CHANNELS_EXT(IIO_ACCEL,
+ 			BIT(IIO_CHAN_INFO_RAW) | BIT(IIO_CHAN_INFO_SCALE),
+@@ -1081,7 +1115,82 @@
+ 		.wai_addr = ST_SENSORS_DEFAULT_WAI_ADDRESS,
+ 		.sensors_supported = {
+ 			[0] = LIS2HH12_ACCEL_DEV_NAME,
+-			[1] = LSM303C_ACCEL_DEV_NAME,
++		},
++		.ch = (struct iio_chan_spec *)st_accel_lis2hh12_channels,
++		.odr = {
++			.addr = 0x20,
++			.mask = 0x70,
++			.odr_avl = {
++				{ .hz = 10, .value = 0x01, },
++				{ .hz = 50, .value = 0x02, },
++				{ .hz = 100, .value = 0x03, },
++				{ .hz = 200, .value = 0x04, },
++				{ .hz = 400, .value = 0x05, },
++				{ .hz = 800, .value = 0x06, },
++			},
++		},
++		.pw = {
++			.addr = 0x20,
++			.mask = 0x70,
++			.value_off = ST_SENSORS_DEFAULT_POWER_OFF_VALUE,
++		},
++		.enable_axis = {
++			.addr = ST_SENSORS_DEFAULT_AXIS_ADDR,
++			.mask = ST_SENSORS_DEFAULT_AXIS_MASK,
++		},
++		.fs = {
++			.addr = 0x23,
++			.mask = 0x30,
++			.fs_avl = {
++				[0] = {
++					.num = ST_ACCEL_FS_AVL_2G,
++					.value = 0x00,
++					.gain = IIO_G_TO_M_S_2(61),
++				},
++				[1] = {
++					.num = ST_ACCEL_FS_AVL_4G,
++					.value = 0x02,
++					.gain = IIO_G_TO_M_S_2(122),
++				},
++				[2] = {
++					.num = ST_ACCEL_FS_AVL_8G,
++					.value = 0x03,
++					.gain = IIO_G_TO_M_S_2(244),
++				},
++			},
++		},
++		.bdu = {
++			.addr = 0x20,
++			.mask = 0x08,
++		},
++		.drdy_irq = {
++			.int1 = {
++				.addr = 0x22,
++				.mask = 0x01,
++			},
++			.int2 = {
++				.addr = 0x25,
++				.mask = 0x01,
++			},
++			.addr_ihl = 0x24,
++			.mask_ihl = 0x02,
++			.stat_drdy = {
++				.addr = ST_SENSORS_DEFAULT_STAT_ADDR,
++				.mask = 0x07,
++			},
++		},
++		.sim = {
++			.addr = 0x23,
++			.value = BIT(2) | BIT(0),
++		},
++		.multi_read_bit = false,
++		.bootime = 2,
++	},
++	{
++		.wai = 0x41,
++		.wai_addr = ST_SENSORS_DEFAULT_WAI_ADDRESS,
++		.sensors_supported = {
++			[0] = LSM303C_ACCEL_DEV_NAME,
+ 		},
+ 		.ch = (struct iio_chan_spec *)st_accel_16bit_channels,
+ 		.odr = {

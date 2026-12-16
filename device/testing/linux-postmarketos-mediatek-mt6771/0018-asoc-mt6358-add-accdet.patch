@@ -1,0 +1,851 @@
+--- a/include/linux/mfd/mt6358/core.h
++++ b/include/linux/mfd/mt6358/core.h
+@@ -32,8 +32,8 @@
+ 	MT6358_SCK_TOP,
+ 	MT6358_BM_TOP,
+ 	MT6358_HK_TOP,
+-	MT6358_AUD_TOP,
+-	MT6358_MISC_TOP,
++	MT6358_AUD_TOP = 7,
++	MT6358_MISC_TOP = 8,
+ };
+ 
+ enum mt6358_irq_numbers {
+--- a/drivers/mfd/mt6397-core.c
++++ b/drivers/mfd/mt6397-core.c
+@@ -77,6 +77,12 @@
+ 	DEFINE_RES_IRQ_NAMED(MT6358_IRQ_HOMEKEY_R, "homekey_r"),
+ };
+ 
++static const struct resource mt6358_accdet_resources[] = {
++	DEFINE_RES_IRQ_NAMED(MT6358_IRQ_ACCDET, "accdet_irq"),
++	DEFINE_RES_IRQ_NAMED(MT6358_IRQ_ACCDET_EINT0, "accdet_eint0"),
++	DEFINE_RES_IRQ_NAMED(MT6358_IRQ_ACCDET_EINT1, "accdet_eint1"),
++};
++
+ static const struct resource mt6359_keys_resources[] = {
+ 	DEFINE_RES_IRQ_NAMED(MT6359_IRQ_PWRKEY, "powerkey"),
+ 	DEFINE_RES_IRQ_NAMED(MT6359_IRQ_HOMEKEY, "homekey"),
+@@ -229,6 +235,11 @@
+ 		.num_resources = ARRAY_SIZE(mt6358_keys_resources),
+ 		.resources = mt6358_keys_resources,
+ 		.of_compatible = "mediatek,mt6358-keys"
++	}, {
++		.name = "mt6358-accdet",
++		.num_resources = ARRAY_SIZE(mt6358_accdet_resources),
++		.resources = mt6358_accdet_resources,
++		.of_compatible = "mediatek,mt6358-accdet",
+ 	},
+ };
+ 
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -2848,6 +2848,13 @@
+ 	  Enable support for the platform which uses MT6358 as
+ 	  external codec device.
+ 
++config SND_SOC_MT6358_ACCDET
++	tristate "MediaTek MT6358 ACCDET driver"
++	depends on MFD_MT6397 && IIO
++	help
++	  ACCDET means Accessory Detection technology for MediaTek MT6358 PMIC
++	  headset jack and button detection.
++
+ config SND_SOC_MT6359
+ 	tristate "MediaTek MT6359 Codec"
+ 	depends on MTK_PMIC_WRAP
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -193,6 +193,7 @@
+ snd-soc-mt6351-y := mt6351.o
+ snd-soc-mt6357-y := mt6357.o
+ snd-soc-mt6358-y := mt6358.o
++snd-soc-mt6358-accdet-y := mt6358-accdet.o
+ snd-soc-mt6359-y := mt6359.o
+ snd-soc-mt6359-accdet-y := mt6359-accdet.o
+ snd-soc-mt6660-y := mt6660.o
+@@ -632,6 +633,7 @@
+ obj-$(CONFIG_SND_SOC_MT6351)	+= snd-soc-mt6351.o
+ obj-$(CONFIG_SND_SOC_MT6357)	+= snd-soc-mt6357.o
+ obj-$(CONFIG_SND_SOC_MT6358)	+= snd-soc-mt6358.o
++obj-$(CONFIG_SND_SOC_MT6358_ACCDET) += snd-soc-mt6358-accdet.o
+ obj-$(CONFIG_SND_SOC_MT6359)	+= snd-soc-mt6359.o
+ obj-$(CONFIG_SND_SOC_MT6359_ACCDET) += mt6359-accdet.o
+ obj-$(CONFIG_SND_SOC_MT6660)	+= snd-soc-mt6660.o
+--- /dev/null
++++ b/sound/soc/codecs/mt6358-accdet.h
+@@ -0,0 +1,27 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (C) 2026 PostmarketOS
++ * MT6358 ALSA SoC ACCDET jack detection interface
++ */
++
++#ifndef __MT6358_ACCDET_H__
++#define __MT6358_ACCDET_H__
++
++#include <linux/errno.h>
++
++struct snd_soc_component;
++struct snd_soc_jack;
++
++#if IS_ENABLED(CONFIG_SND_SOC_MT6358_ACCDET)
++int mt6358_accdet_enable_jack_detect(struct snd_soc_component *component,
++				     struct snd_soc_jack *jack);
++#else
++static inline int
++mt6358_accdet_enable_jack_detect(struct snd_soc_component *component,
++				 struct snd_soc_jack *jack)
++{
++	return -ENODEV;
++}
++#endif
++
++#endif
+--- /dev/null
++++ b/sound/soc/codecs/mt6358-accdet.c
+@@ -0,0 +1,720 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (C) 2017 MediaTek Inc.
++ * Copyright (C) 2026 PostmarketOS
++ *
++ * ALSA SoC MT6358 ACCDET jack & button detection driver
++ */
++
++#include <linux/delay.h>
++#include <linux/iio/consumer.h>
++#include <linux/input.h>
++#include <linux/interrupt.h>
++#include <linux/irq.h>
++#include <linux/mfd/mt6397/core.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/workqueue.h>
++#include <sound/jack.h>
++#include <sound/soc.h>
++
++#include "mt6358.h"
++#include "mt6358-accdet.h"
++
++/* ACCDET digital registers on MT6358 PMIC */
++#define MT6358_ACCDET_CON00		0x2508
++#define MT6358_ACCDET_CON01		0x250a
++#define MT6358_ACCDET_CON02		0x250c
++#define MT6358_ACCDET_CON03		0x250e
++#define MT6358_ACCDET_CON04		0x2510
++#define MT6358_ACCDET_CON05		0x2512
++#define MT6358_ACCDET_CON06		0x2514
++#define MT6358_ACCDET_CON07		0x2516
++#define MT6358_ACCDET_CON08		0x2518
++#define MT6358_ACCDET_CON09		0x251a
++#define MT6358_ACCDET_CON10		0x251c
++#define MT6358_ACCDET_CON11		0x251e
++#define MT6358_ACCDET_CON12		0x2520
++#define MT6358_ACCDET_CON14		0x2524
++#define MT6358_ACCDET_CON15		0x2526
++#define MT6358_ACCDET_CON24		0x2538
++#define MT6358_ACCDET_CON25		0x253a
++
++/* CON01 bits */
++#define ACCDET_EN			BIT(0)
++#define ACCDET_SEQ_INIT			BIT(1)
++#define ACCDET_EINT0_EN			BIT(2)
++#define ACCDET_EINT0_SEQ_INIT		BIT(3)
++#define ACCDET_EINT1_EN			BIT(4)
++
++/* CON02 bits */
++#define ACCDET_CMP_PWM_EN		BIT(0)
++#define ACCDET_VTH_PWM_EN		BIT(1)
++#define ACCDET_MICBIAS_PWM_EN		BIT(2)
++#define ACCDET_EINT0_PWM_EN		BIT(3)
++#define ACCDET_EINT1_PWM_EN		BIT(4)
++#define ACCDET_CMP_PWM_IDLE		BIT(8)
++#define ACCDET_VTH_PWM_IDLE		BIT(9)
++#define ACCDET_MICBIAS_PWM_IDLE		BIT(10)
++#define ACCDET_EINT0_PWM_IDLE		BIT(11)
++#define ACCDET_EINT1_PWM_IDLE		BIT(12)
++
++#define ACCDET_PWM_EN_ALL		(ACCDET_CMP_PWM_EN | ACCDET_VTH_PWM_EN | \
++					 ACCDET_MICBIAS_PWM_EN)
++#define ACCDET_PWM_IDLE_ALL		(ACCDET_CMP_PWM_IDLE | ACCDET_VTH_PWM_IDLE | \
++					 ACCDET_MICBIAS_PWM_IDLE)
++
++/* CON11 bits */
++#define ACCDET_EINT0_IVAL_BITS		(BIT(2) | BIT(6) | BIT(10))
++#define ACCDET_EINT0_IVAL_SEL		BIT(14)
++
++/* CON12 bits */
++#define ACCDET_IRQ_STS			BIT(0)
++#define ACCDET_EINT0_IRQ_STS		BIT(2)
++#define ACCDET_EINT1_IRQ_STS		BIT(3)
++#define ACCDET_IRQ_CLR			BIT(8)
++#define ACCDET_EINT0_IRQ_CLR		BIT(10)
++#define ACCDET_EINT1_IRQ_CLR		BIT(11)
++#define ACCDET_EINT0_IRQ_POL		BIT(14)
++#define ACCDET_EINT1_IRQ_POL		BIT(15)
++
++/* CON14 bits */
++#define ACCDET_AB_SHIFT			6
++#define ACCDET_AB_MASK			0x3
++
++/* CON15 / CON25 bits */
++#define ACCDET_EINT_DEB_MASK		GENMASK(6, 3)
++#define ACCDET_EINT_DEB_OUT_012		(0x01 << 3)
++#define ACCDET_EINT_DEB_IN_256		(0x0e << 3)
++#define ACCDET_EINT_PWM_MASK		GENMASK(14, 8)
++#define ACCDET_EINT_PWM_THRESH_DEFAULT	(0x06 << 8)
++#define ACCDET_EINT_PWM_WIDTH_DEFAULT	(0x02 << 12)
++
++/* CON24 bits */
++#define ACCDET_HWMODE_SEL		BIT(2)
++#define ACCDET_FAST_DISCHARGE		BIT(4)
++
++/* AUDENC_ANA_CON6 bits */
++#define RG_AUDSPARE_FSTDSCHRG_DIR_EN	BIT(5)
++#define RG_AUDSPARE_FSTDSCHRG_IMPR_EN	BIT(6)
++
++/* AUDENC_ANA_CON11 default setup */
++#define RG_ACCDET_PULLLOW_ALL		0x0007
++#define RG_ACCDET_MODE_ACC		0x0007
++#define RG_ACCDET_MODE_DCC		0x0087
++
++#define MT6358_ACCDET_JACK_MASK		(SND_JACK_HEADSET | SND_JACK_BTN_0 | \
++					 SND_JACK_BTN_1 | SND_JACK_BTN_2 | \
++					 SND_JACK_BTN_3)
++#define MT6358_ACCDET_BTN_MASK		(SND_JACK_BTN_0 | SND_JACK_BTN_1 | \
++					 SND_JACK_BTN_2 | SND_JACK_BTN_3)
++
++#define ACCDET_REGISTER_VAL(x)		(((x) == 0) ? 0 : ((x) - 1))
++
++enum accdet_mic_mode {
++	HEADSET_MODE_1 = 1, /* ACC mode */
++	HEADSET_MODE_2 = 2, /* DCC mode without internal bias */
++	HEADSET_MODE_6 = 6, /* DCC mode with internal bias */
++};
++
++enum accdet_fsm_state {
++	ACCDET_PLUG_OUT = 0,
++	ACCDET_MIC_BIAS,
++	ACCDET_HOOK_SWITCH,
++};
++
++struct mt6358_accdet {
++	struct device *dev;
++	struct regmap *regmap;
++	struct iio_channel *auxadc_chan;
++	struct snd_soc_jack *jack;
++	struct mutex lock;
++
++	struct delayed_work jd_work;
++	struct delayed_work micbias_work;
++
++	int accdet_irq;
++	int eint0_irq;
++
++	/* DT properties */
++	u32 mic_vol;
++	u32 mic_mode;
++	u32 eint_pol;
++	u32 eint_comp_vth;
++	u32 eint_use_ext_res;
++	u32 pwm_width;
++	u32 pwm_thresh;
++	u32 fall_delay;
++	u32 rise_delay;
++	u32 debounce0;
++	u32 debounce1;
++	u32 debounce3;
++	u32 debounce4;
++	u32 three_key[4]; /* [0]=unused/base, [1]=mid, [2]=up, [3]=down */
++	u32 four_key[5];
++	bool use_four_key;
++
++	/* Runtime state */
++	bool plugged_in;
++	enum accdet_fsm_state state;
++	int jack_type;
++	int btn_type;
++};
++
++static void mt6358_accdet_report(struct mt6358_accdet *priv)
++{
++	int report;
++
++	if (!priv->jack)
++		return;
++
++	report = priv->jack_type | priv->btn_type;
++	snd_soc_jack_report(priv->jack, report, MT6358_ACCDET_JACK_MASK);
++}
++
++static int mt6358_accdet_clear_irq(struct mt6358_accdet *priv,
++				   u32 sts_bit, u32 clr_bit, u32 top_bit)
++{
++	u32 val;
++	int ret;
++
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON12, clr_bit, clr_bit);
++	ret = regmap_read_poll_timeout(priv->regmap, MT6358_ACCDET_CON12, val,
++				       !(val & sts_bit), 20, 1000);
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON12, clr_bit, 0);
++	regmap_write(priv->regmap, MT6358_AUD_TOP_INT_STATUS0, top_bit);
++
++	if (ret)
++		dev_warn(priv->dev, "ACCDET IRQ clear timeout (sts=0x%x)\n", val);
++
++	return ret;
++}
++
++static int mt6358_accdet_read_btn_mv(struct mt6358_accdet *priv)
++{
++	int mv = 0, ret;
++
++	if (!priv->auxadc_chan || IS_ERR(priv->auxadc_chan))
++		return -ENODEV;
++
++	ret = iio_read_channel_processed(priv->auxadc_chan, &mv);
++	if (ret < 0)
++		return ret;
++
++	return mv;
++}
++
++static int mt6358_accdet_classify_btn(struct mt6358_accdet *priv, int mv)
++{
++	if (mv < 0)
++		return 0;
++
++	if (priv->use_four_key) {
++		if (mv < priv->four_key[1])
++			return SND_JACK_BTN_0;
++		if (mv < priv->four_key[2])
++			return SND_JACK_BTN_3;
++		if (mv < priv->four_key[3])
++			return SND_JACK_BTN_2;
++		if (mv < priv->four_key[4])
++			return SND_JACK_BTN_1;
++		return 0;
++	}
++
++	if (mv < priv->three_key[1])
++		return SND_JACK_BTN_0;
++	if (mv < priv->three_key[2])
++		return SND_JACK_BTN_2;
++	if (mv < priv->three_key[3])
++		return SND_JACK_BTN_1;
++
++	return 0;
++}
++
++static void mt6358_accdet_hw_init(struct mt6358_accdet *priv)
++{
++	u32 con11_val;
++
++	/* Ensure ACCDET 32k clock is enabled and toggle digital soft reset */
++	regmap_update_bits(priv->regmap, MT6358_AUD_TOP_CKPDN_CON0,
++			   RG_ACCDET_CK_PDN_MASK_SFT, 0);
++	regmap_update_bits(priv->regmap, MT6358_AUD_TOP_RST_CON0,
++			   RG_ACCDET_RST_MASK_SFT, BIT(RG_ACCDET_RST_SFT));
++	regmap_update_bits(priv->regmap, MT6358_AUD_TOP_RST_CON0,
++			   RG_ACCDET_RST_MASK_SFT, 0);
++
++	/* Ensure SW override from mt6358 codec init is disabled */
++	regmap_write(priv->regmap, MT6358_ACCDET_CON13, 0);
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON01, ACCDET_EN, 0);
++
++	/* FSM sequence reset */
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON01,
++			   ACCDET_SEQ_INIT, ACCDET_SEQ_INIT);
++	usleep_range(2000, 2500);
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON01,
++			   ACCDET_SEQ_INIT, 0);
++	usleep_range(1000, 1500);
++
++	/* PWM and debounce timings */
++	regmap_write(priv->regmap, MT6358_ACCDET_CON03,
++		     ACCDET_REGISTER_VAL(priv->pwm_width));
++	regmap_write(priv->regmap, MT6358_ACCDET_CON04,
++		     ACCDET_REGISTER_VAL(priv->pwm_thresh));
++	regmap_write(priv->regmap, MT6358_ACCDET_CON05,
++		     (priv->fall_delay << 15) | priv->rise_delay);
++
++	regmap_write(priv->regmap, MT6358_ACCDET_CON06, priv->debounce0);
++	regmap_write(priv->regmap, MT6358_ACCDET_CON07, priv->debounce1);
++	regmap_write(priv->regmap, MT6358_ACCDET_CON09, priv->debounce3);
++	regmap_write(priv->regmap, MT6358_ACCDET_CON10, priv->debounce4);
++
++	/* SW mode + digital fast discharge */
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON24,
++			   ACCDET_HWMODE_SEL | ACCDET_FAST_DISCHARGE,
++			   ACCDET_FAST_DISCHARGE);
++
++	if (priv->eint_pol == IRQ_TYPE_LEVEL_LOW) {
++		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON6,
++				   RG_AUDSPARE_FSTDSCHRG_DIR_EN |
++				   RG_AUDSPARE_FSTDSCHRG_IMPR_EN,
++				   RG_AUDSPARE_FSTDSCHRG_DIR_EN |
++				   RG_AUDSPARE_FSTDSCHRG_IMPR_EN);
++	} else {
++		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON6,
++				   RG_AUDSPARE_FSTDSCHRG_DIR_EN |
++				   RG_AUDSPARE_FSTDSCHRG_IMPR_EN, 0);
++	}
++
++	/* MICBIAS1 voltage + low-power mode */
++	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON10,
++			   RG_AUDMICBIAS1VREF_MASK_SFT | RG_AUDMICBIAS1LOWPEN_MASK_SFT,
++			   ((priv->mic_vol & RG_AUDMICBIAS1VREF_MASK) <<
++			    RG_AUDMICBIAS1VREF_SFT) |
++			   RG_AUDMICBIAS1LOWPEN_MASK_SFT);
++
++	/* Analog comparator, VTH, internal pull resistor, ACC/DCC mode */
++	con11_val = RG_EINTCONFIGACCDET_MASK_SFT;
++	if (priv->eint_comp_vth)
++		con11_val |= RG_EINTCOMPVTH_MASK_SFT;
++	if (priv->eint_use_ext_res == 3 || priv->eint_use_ext_res == 4)
++		con11_val |= RG_EINTHIRENB_MASK_SFT;
++
++	if (priv->mic_mode == HEADSET_MODE_1) {
++		con11_val |= RG_ACCDET_MODE_ACC;
++	} else if (priv->mic_mode == HEADSET_MODE_2) {
++		con11_val |= RG_ACCDET_MODE_DCC;
++	} else {
++		con11_val |= RG_ACCDET_MODE_DCC;
++		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON10,
++				   RG_AUDMICBIAS1DCSW1PEN_MASK_SFT,
++				   BIT(RG_AUDMICBIAS1DCSW1PEN_SFT));
++	}
++
++	regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON11,
++			   RG_ACCDET_PULLLOW_ALL | RG_ACCDETSEL_MASK_SFT |
++			   RG_EINTCOMPVTH_MASK_SFT | RG_EINTCONFIGACCDET_MASK_SFT |
++			   RG_EINTHIRENB_MASK_SFT,
++			   con11_val);
++
++	/* EINT0 polarity & initial status */
++	if (priv->eint_pol == IRQ_TYPE_LEVEL_HIGH) {
++		regmap_update_bits(priv->regmap, MT6358_ACCDET_CON12,
++				   ACCDET_EINT0_IRQ_POL, ACCDET_EINT0_IRQ_POL);
++		regmap_update_bits(priv->regmap, MT6358_ACCDET_CON01,
++				   ACCDET_EINT0_SEQ_INIT, ACCDET_EINT0_SEQ_INIT);
++		usleep_range(2000, 2500);
++		regmap_update_bits(priv->regmap, MT6358_ACCDET_CON11,
++				   ACCDET_EINT0_IVAL_SEL | ACCDET_EINT0_IVAL_BITS,
++				   ACCDET_EINT0_IVAL_SEL);
++		usleep_range(2000, 2500);
++		regmap_update_bits(priv->regmap, MT6358_ACCDET_CON01,
++				   ACCDET_EINT0_SEQ_INIT, 0);
++	} else {
++		regmap_update_bits(priv->regmap, MT6358_ACCDET_CON12,
++				   ACCDET_EINT0_IRQ_POL, 0);
++	}
++
++	/* Configure EINT0 PWM and plug-in debounce (256ms) */
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON15,
++			   ACCDET_EINT_PWM_MASK | ACCDET_EINT_DEB_MASK,
++			   ACCDET_EINT_PWM_THRESH_DEFAULT |
++			   ACCDET_EINT_PWM_WIDTH_DEFAULT |
++			   ACCDET_EINT_DEB_IN_256);
++
++	/* Enable EINT0 PWM and idle */
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON02,
++			   ACCDET_EINT0_PWM_EN | ACCDET_EINT0_PWM_IDLE,
++			   ACCDET_EINT0_PWM_EN | ACCDET_EINT0_PWM_IDLE);
++
++	/* Enable EINT0 detection */
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON01,
++			   ACCDET_EINT0_EN, ACCDET_EINT0_EN);
++}
++
++static void mt6358_accdet_disable_fsm(struct mt6358_accdet *priv)
++{
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON01, ACCDET_EN, 0);
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON02,
++			   ACCDET_PWM_EN_ALL | ACCDET_PWM_IDLE_ALL, 0);
++	mt6358_accdet_clear_irq(priv, ACCDET_IRQ_STS, ACCDET_IRQ_CLR,
++				RG_INT_STATUS_ACCDET_MASK_SFT);
++}
++
++static void mt6358_accdet_micbias_work(struct work_struct *work)
++{
++	struct mt6358_accdet *priv =
++		container_of(work, struct mt6358_accdet, micbias_work.work);
++
++	guard(mutex)(&priv->lock);
++	if (priv->plugged_in && priv->jack_type == SND_JACK_HEADPHONE) {
++		dev_dbg(priv->dev, "3-pole idle: disabling MICBIAS1 PWM\n");
++		mt6358_accdet_disable_fsm(priv);
++	}
++}
++
++static void mt6358_accdet_jd_work(struct work_struct *work)
++{
++	struct mt6358_accdet *priv =
++		container_of(work, struct mt6358_accdet, jd_work.work);
++
++	guard(mutex)(&priv->lock);
++
++	if (priv->plugged_in) {
++		dev_dbg(priv->dev, "Jack plugged in, starting ACCDET FSM\n");
++
++		regmap_write(priv->regmap, MT6358_ACCDET_CON13, 0);
++		regmap_write(priv->regmap, MT6358_ACCDET_CON06, priv->debounce0);
++
++		regmap_update_bits(priv->regmap, MT6358_ACCDET_CON01,
++				   ACCDET_SEQ_INIT, ACCDET_SEQ_INIT);
++		usleep_range(2000, 2500);
++		regmap_update_bits(priv->regmap, MT6358_ACCDET_CON01,
++				   ACCDET_SEQ_INIT, 0);
++		usleep_range(1000, 1500);
++
++		regmap_update_bits(priv->regmap, MT6358_AUDENC_ANA_CON10,
++				   RG_AUDMICBIAS1LOWPEN_MASK_SFT,
++				   RG_AUDMICBIAS1LOWPEN_MASK_SFT);
++		regmap_update_bits(priv->regmap, MT6358_ACCDET_CON02,
++				   ACCDET_PWM_EN_ALL | ACCDET_PWM_IDLE_ALL,
++				   ACCDET_PWM_EN_ALL | ACCDET_PWM_IDLE_ALL);
++		regmap_update_bits(priv->regmap, MT6358_ACCDET_CON01,
++				   ACCDET_EN, ACCDET_EN);
++
++		mod_delayed_work(system_wq, &priv->micbias_work,
++				 msecs_to_jiffies(5000));
++	} else {
++		dev_dbg(priv->dev, "Jack plugged out\n");
++
++		cancel_delayed_work_sync(&priv->micbias_work);
++		mt6358_accdet_disable_fsm(priv);
++
++		regmap_write(priv->regmap, MT6358_ACCDET_CON06, priv->debounce0);
++		regmap_write(priv->regmap, MT6358_ACCDET_CON09, priv->debounce3);
++
++		priv->state = ACCDET_PLUG_OUT;
++		priv->jack_type = 0;
++		priv->btn_type = 0;
++		mt6358_accdet_report(priv);
++	}
++}
++
++static irqreturn_t mt6358_accdet_eint0_irq(int irq, void *data)
++{
++	struct mt6358_accdet *priv = data;
++	bool was_plugged;
++	u32 next_pol;
++
++	guard(mutex)(&priv->lock);
++
++	was_plugged = priv->plugged_in;
++
++	/* Flip polarity to wait for the opposite transition */
++	if (priv->eint_pol == IRQ_TYPE_LEVEL_HIGH)
++		next_pol = was_plugged ? ACCDET_EINT0_IRQ_POL : 0;
++	else
++		next_pol = was_plugged ? 0 : ACCDET_EINT0_IRQ_POL;
++
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON12,
++			   ACCDET_EINT0_IRQ_POL, next_pol);
++
++	mt6358_accdet_clear_irq(priv, ACCDET_EINT0_IRQ_STS,
++				ACCDET_EINT0_IRQ_CLR,
++				RG_INT_STATUS_ACCDET_EINT0_MASK_SFT);
++
++	if (was_plugged) {
++		priv->plugged_in = false;
++		regmap_update_bits(priv->regmap, MT6358_ACCDET_CON15,
++				   ACCDET_EINT_DEB_MASK,
++				   ACCDET_EINT_DEB_IN_256);
++		regmap_write(priv->regmap, MT6358_ACCDET_CON09, priv->debounce3);
++		cancel_delayed_work(&priv->jd_work);
++		mod_delayed_work(system_wq, &priv->jd_work, 0);
++	} else {
++		priv->plugged_in = true;
++		regmap_update_bits(priv->regmap, MT6358_ACCDET_CON15,
++				   ACCDET_EINT_DEB_MASK,
++				   ACCDET_EINT_DEB_OUT_012);
++		mod_delayed_work(system_wq, &priv->jd_work,
++				 msecs_to_jiffies(250));
++	}
++
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t mt6358_accdet_fsm_irq(int irq, void *data)
++{
++	struct mt6358_accdet *priv = data;
++	int prev_jack, prev_btn, mv;
++	u32 val, ab;
++
++	guard(mutex)(&priv->lock);
++
++	mt6358_accdet_clear_irq(priv, ACCDET_IRQ_STS, ACCDET_IRQ_CLR,
++				RG_INT_STATUS_ACCDET_MASK_SFT);
++
++	if (!priv->plugged_in)
++		return IRQ_HANDLED;
++
++	regmap_read(priv->regmap, MT6358_ACCDET_CON14, &val);
++	ab = (val >> ACCDET_AB_SHIFT) & ACCDET_AB_MASK;
++
++	prev_jack = priv->jack_type;
++	prev_btn = priv->btn_type;
++
++	dev_dbg(priv->dev, "FSM IRQ: state=%d ab=%u reg=0x%04x\n",
++		priv->state, ab, val);
++
++	switch (priv->state) {
++	case ACCDET_PLUG_OUT:
++		if (ab == 0) {
++			priv->state = ACCDET_HOOK_SWITCH;
++			priv->jack_type = SND_JACK_HEADPHONE;
++			priv->btn_type = 0;
++			mod_delayed_work(system_wq, &priv->micbias_work,
++					 msecs_to_jiffies(5000));
++		} else if (ab == 1) {
++			cancel_delayed_work(&priv->micbias_work);
++			priv->state = ACCDET_MIC_BIAS;
++			priv->jack_type = SND_JACK_HEADSET;
++			priv->btn_type = 0;
++			regmap_write(priv->regmap, MT6358_ACCDET_CON06,
++				     priv->debounce0 >> 1);
++		}
++		break;
++	case ACCDET_HOOK_SWITCH:
++		if (ab == 1) {
++			cancel_delayed_work(&priv->micbias_work);
++			priv->state = ACCDET_MIC_BIAS;
++			priv->jack_type = SND_JACK_HEADSET;
++			priv->btn_type = 0;
++			regmap_write(priv->regmap, MT6358_ACCDET_CON06,
++				     priv->debounce0 >> 1);
++		} else if (ab == 3) {
++			priv->state = ACCDET_PLUG_OUT;
++		}
++		break;
++	case ACCDET_MIC_BIAS:
++		if (ab == 0) {
++			mv = mt6358_accdet_read_btn_mv(priv);
++			priv->btn_type = mt6358_accdet_classify_btn(priv, mv);
++			dev_dbg(priv->dev, "Button press: %d mV -> btn=0x%x\n",
++				mv, priv->btn_type);
++		} else if (ab == 1) {
++			priv->btn_type = 0;
++		} else if (ab == 3) {
++			priv->state = ACCDET_PLUG_OUT;
++			priv->btn_type = 0;
++		}
++		break;
++	}
++
++	if (prev_jack != priv->jack_type || prev_btn != priv->btn_type)
++		mt6358_accdet_report(priv);
++
++	return IRQ_HANDLED;
++}
++
++int mt6358_accdet_enable_jack_detect(struct snd_soc_component *component,
++				     struct snd_soc_jack *jack)
++{
++	struct mt6358_accdet *priv = snd_soc_component_get_drvdata(component);
++
++	snd_jack_set_key(jack->jack, SND_JACK_BTN_0, KEY_PLAYPAUSE);
++	snd_jack_set_key(jack->jack, SND_JACK_BTN_1, KEY_VOLUMEDOWN);
++	snd_jack_set_key(jack->jack, SND_JACK_BTN_2, KEY_VOLUMEUP);
++	snd_jack_set_key(jack->jack, SND_JACK_BTN_3, KEY_VOICECOMMAND);
++
++	guard(mutex)(&priv->lock);
++	priv->jack = jack;
++	/* Clear MT6358_ACCDET_CON13 in case codec probe set SW override */
++	regmap_write(priv->regmap, MT6358_ACCDET_CON13, 0);
++	mt6358_accdet_report(priv);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mt6358_accdet_enable_jack_detect);
++
++static const struct snd_soc_component_driver mt6358_accdet_soc_driver = {
++	.name = "mt6358-accdet",
++};
++
++static int mt6358_accdet_parse_dt(struct mt6358_accdet *priv)
++{
++	struct device_node *np = priv->dev->of_node;
++	u32 pwm_deb[8];
++	int ret;
++
++	/* Defaults match RMX1831 / MT6771 hardware */
++	priv->mic_vol = 7;
++	priv->mic_mode = HEADSET_MODE_1;
++	priv->eint_pol = IRQ_TYPE_LEVEL_LOW;
++	priv->eint_comp_vth = 1;
++	priv->eint_use_ext_res = 3;
++	priv->pwm_width = 0x500;
++	priv->pwm_thresh = 0x500;
++	priv->fall_delay = 0x1;
++	priv->rise_delay = 0x1f0;
++	priv->debounce0 = 0x800;
++	priv->debounce1 = 0x800;
++	priv->debounce3 = 0x20;
++	priv->debounce4 = 0x44;
++	priv->three_key[1] = 82;
++	priv->three_key[2] = 170;
++	priv->three_key[3] = 306;
++
++	if (!np)
++		return 0;
++
++	of_property_read_u32(np, "mediatek,mic-vol", &priv->mic_vol);
++	of_property_read_u32(np, "mediatek,mic-mode", &priv->mic_mode);
++	of_property_read_u32(np, "mediatek,eint-level-pol", &priv->eint_pol);
++	of_property_read_u32(np, "mediatek,eint-comp-vth", &priv->eint_comp_vth);
++	of_property_read_u32(np, "mediatek,eint-use-ext-res", &priv->eint_use_ext_res);
++
++	ret = of_property_read_u32_array(np, "mediatek,pwm-deb-setting",
++					 pwm_deb, ARRAY_SIZE(pwm_deb));
++	if (!ret) {
++		priv->pwm_width = pwm_deb[0];
++		priv->pwm_thresh = pwm_deb[1];
++		priv->fall_delay = pwm_deb[2];
++		priv->rise_delay = pwm_deb[3];
++		priv->debounce0 = pwm_deb[4];
++		priv->debounce1 = pwm_deb[5];
++		priv->debounce3 = pwm_deb[6];
++		priv->debounce4 = pwm_deb[7];
++	}
++
++	if (!of_property_read_u32_array(np, "mediatek,four-key-thr",
++					priv->four_key, ARRAY_SIZE(priv->four_key)))
++		priv->use_four_key = true;
++	else
++		of_property_read_u32_array(np, "mediatek,three-key-thr",
++					   priv->three_key, ARRAY_SIZE(priv->three_key));
++
++	return 0;
++}
++
++static int mt6358_accdet_probe(struct platform_device *pdev)
++{
++	struct mt6397_chip *mt6397 = dev_get_drvdata(pdev->dev.parent);
++	struct mt6358_accdet *priv;
++	int ret;
++
++	priv = devm_kzalloc(&pdev->dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++
++	priv->dev = &pdev->dev;
++	priv->regmap = mt6397->regmap;
++	if (!priv->regmap)
++		return -ENODEV;
++
++	mutex_init(&priv->lock);
++	INIT_DELAYED_WORK(&priv->jd_work, mt6358_accdet_jd_work);
++	INIT_DELAYED_WORK(&priv->micbias_work, mt6358_accdet_micbias_work);
++
++	priv->auxadc_chan = devm_iio_channel_get(&pdev->dev, "accdet");
++	if (IS_ERR(priv->auxadc_chan)) {
++		ret = PTR_ERR(priv->auxadc_chan);
++		if (ret == -EPROBE_DEFER)
++			return -EPROBE_DEFER;
++		dev_warn(&pdev->dev, "AUXADC channel unavailable (%d), buttons disabled\n", ret);
++		priv->auxadc_chan = NULL;
++	}
++
++	mt6358_accdet_parse_dt(priv);
++
++	priv->accdet_irq = platform_get_irq_byname(pdev, "accdet_irq");
++	if (priv->accdet_irq < 0)
++		return priv->accdet_irq;
++
++	priv->eint0_irq = platform_get_irq_byname(pdev, "accdet_eint0");
++	if (priv->eint0_irq < 0)
++		return priv->eint0_irq;
++
++	platform_set_drvdata(pdev, priv);
++
++	/* Initialize hardware before enabling IRQs */
++	mt6358_accdet_hw_init(priv);
++
++	ret = devm_request_threaded_irq(&pdev->dev, priv->accdet_irq,
++					NULL, mt6358_accdet_fsm_irq,
++					IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
++					"mt6358-accdet", priv);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret, "Failed to request accdet_irq\n");
++
++	ret = devm_request_threaded_irq(&pdev->dev, priv->eint0_irq,
++					NULL, mt6358_accdet_eint0_irq,
++					IRQF_TRIGGER_HIGH | IRQF_ONESHOT,
++					"mt6358-accdet-eint0", priv);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret, "Failed to request accdet_eint0\n");
++
++	ret = devm_snd_soc_register_component(&pdev->dev,
++					      &mt6358_accdet_soc_driver,
++					      NULL, 0);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret, "Failed to register ASoC component\n");
++
++	return 0;
++}
++
++static void mt6358_accdet_remove(struct platform_device *pdev)
++{
++	struct mt6358_accdet *priv = platform_get_drvdata(pdev);
++
++	disable_irq(priv->eint0_irq);
++	disable_irq(priv->accdet_irq);
++	cancel_delayed_work_sync(&priv->jd_work);
++	cancel_delayed_work_sync(&priv->micbias_work);
++
++	guard(mutex)(&priv->lock);
++	mt6358_accdet_disable_fsm(priv);
++	regmap_update_bits(priv->regmap, MT6358_ACCDET_CON01,
++			   ACCDET_EINT0_EN, 0);
++}
++
++static const struct of_device_id mt6358_accdet_of_match[] = {
++	{ .compatible = "mediatek,mt6358-accdet" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6358_accdet_of_match);
++
++static struct platform_driver mt6358_accdet_driver = {
++	.driver = {
++		.name = "mt6358-accdet",
++		.of_match_table = mt6358_accdet_of_match,
++	},
++	.probe = mt6358_accdet_probe,
++	.remove = mt6358_accdet_remove,
++};
++module_platform_driver(mt6358_accdet_driver);
++
++MODULE_DESCRIPTION("MT6358 ALSA SoC ACCDET jack detection driver");
++MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("IIO_CONSUMER");
+--- a/arch/arm64/boot/dts/mediatek/mt6358.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt6358.dtsi
+@@ -2,6 +2,7 @@
+ /*
+  * Copyright (c) 2020 MediaTek Inc.
+  */
++#include <dt-bindings/iio/adc/mediatek,mt6358-auxadc.h>
+ #include <dt-bindings/input/input.h>
+ 
+ &pwrap {
+@@ -20,6 +21,13 @@
+ 			mediatek,dmic-mode = <0>; /* two-wires */
+ 		};
+ 
++		mt6358accdet: accdet {
++			compatible = "mediatek,mt6358-accdet";
++			io-channels = <&pmic_adc MT6358_AUXADC_ACCDET>;
++			io-channel-names = "accdet";
++			status = "disabled";
++		};
++
+ 		mt6358regulator: regulators {
+ 			compatible = "mediatek,mt6358-regulator";
+ 

@@ -1,0 +1,80 @@
+From: Altaf <altaf@postmarketos.org>
+Subject: [PATCH] phy: mediatek: tphy & usb: mtu3: force VBUS/IDDIG in peripheral mode
+
+MT6771 handles USB VBUS detection outside the SoC U2 PHY comparator, so
+the downstream phy-mtk-ssusb/mtk-phy-asic drivers force FORCE_VBUSVALID,
+FORCE_AVALID, and FORCE_SESSEND in U3P_U2PHYDTM1. Add a
+`mediatek,force-vbus` property to u2port nodes so `u2_phy_instance_power_on`
+forces those bits when requested.
+
+Additionally, when mtu3 is configured with `dr_mode = "peripheral"`, force
+device mode on both IPPC (`ssusb_set_force_mode`) and the USB2 PHY
+(`phy_set_mode(..., PHY_MODE_USB_DEVICE, 0)`), and log gadget D+ pullup
+at notice level.
+
+diff --git a/drivers/phy/mediatek/phy-mtk-tphy.c b/drivers/phy/mediatek/phy-mtk-tphy.c
+--- a/drivers/phy/mediatek/phy-mtk-tphy.c
++++ b/drivers/phy/mediatek/phy-mtk-tphy.c
+@@ -111,6 +111,9 @@
+ 
+ #define U3P_U2PHYDTM1		0x06C
+ #define P2C_RG_UART_EN			BIT(16)
++#define P2C_FORCE_VBUSVALID		BIT(13)
++#define P2C_FORCE_SESSEND		BIT(12)
++#define P2C_FORCE_AVALID		BIT(10)
+ #define P2C_FORCE_IDDIG		BIT(9)
+ #define P2C_RG_VBUSVALID		BIT(5)
+ #define P2C_RG_SESSEND			BIT(4)
+@@ -333,6 +336,7 @@ struct mtk_phy_instance {
+ 	int discth;
+ 	int pre_emphasis;
+ 	bool bc12_en;
++	bool force_vbus;
+ 	bool type_force_mode;
+ };
+ 
+@@ -874,6 +878,11 @@ static void u2_phy_instance_power_on(struct mtk_tphy *tphy,
+ 	/* OTG Enable */
+ 	mtk_phy_set_bits(com + U3P_USBPHYACR6, PA6_RG_U2_OTG_VBUSCMP_EN);
+ 
++	if (instance->force_vbus)
++		mtk_phy_set_bits(com + U3P_U2PHYDTM1,
++				 P2C_FORCE_VBUSVALID | P2C_FORCE_AVALID |
++				 P2C_FORCE_SESSEND);
++
+ 	mtk_phy_set_bits(com + U3P_U2PHYDTM1, P2C_RG_VBUSVALID | P2C_RG_AVALID);
+ 
+ 	mtk_phy_clear_bits(com + U3P_U2PHYDTM1, P2C_RG_SESSEND);
+@@ -1133,6 +1142,7 @@ static void phy_parse_property(struct mtk_tphy *tphy,
+ 		return;
+ 
+ 	instance->bc12_en = device_property_read_bool(dev, "mediatek,bc12");
++	instance->force_vbus = device_property_read_bool(dev, "mediatek,force-vbus");
+ 	device_property_read_u32(dev, "mediatek,eye-src",
+ 				 &instance->eye_src);
+ 	device_property_read_u32(dev, "mediatek,eye-vrt",
+diff --git a/drivers/usb/mtu3/mtu3_core.c b/drivers/usb/mtu3/mtu3_core.c
+--- a/drivers/usb/mtu3/mtu3_core.c
++++ b/drivers/usb/mtu3/mtu3_core.c
+@@ -346,7 +346,7 @@ void mtu3_dev_on_off(struct mtu3 *mtu, int is_on)
+ 	else
+ 		mtu3_hs_softconn_set(mtu, is_on);
+ 
+-	dev_info(mtu->dev, "gadget (%s) pullup D%s\n",
++	dev_notice(mtu->dev, "gadget (%s) pullup D%s\n",
+ 		usb_speed_string(mtu->speed), is_on ? "+" : "-");
+ }
+ 
+diff --git a/drivers/usb/mtu3/mtu3_plat.c b/drivers/usb/mtu3/mtu3_plat.c
+--- a/drivers/usb/mtu3/mtu3_plat.c
++++ b/drivers/usb/mtu3/mtu3_plat.c
+@@ -392,6 +392,9 @@ static int mtu3_probe(struct platform_device *pdev)
+ 
+ 	switch (ssusb->dr_mode) {
+ 	case USB_DR_MODE_PERIPHERAL:
++		ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_DEVICE);
++		if (ssusb->num_phys > 0)
++			phy_set_mode(ssusb->phys[0], PHY_MODE_USB_DEVICE);
+ 		ret = ssusb_gadget_init(ssusb);
+ 		if (ret) {
+ 			dev_err(dev, "failed to initialize gadget\n");

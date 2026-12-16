@@ -1,0 +1,4 @@
+*.apk
+*.img
+*.dtb
+.DS_Store

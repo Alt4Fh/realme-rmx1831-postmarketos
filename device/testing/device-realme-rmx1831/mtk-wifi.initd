@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+
+name="MediaTek CONSYS Wi-Fi"
+description="Load MT6771 CONSYS kernel modules and initialize Wi-Fi via wmt_loader"
+
+depend() {
+	need localmount
+	after modules udev-postmount
+	before net wpa_supplicant
+}
+
+start() {
+	ebegin "Starting MediaTek CONSYS Wi-Fi"
+	modprobe mtk_btif && \
+	modprobe wmt_drv && \
+	modprobe wmt_chrdev_wifi && \
+	modprobe wlan_drv_gen3 && \
+	/usr/bin/wmt_loader --daemon --wifi && \
+	modprobe mtk_bt_hci 2>/dev/null || true
+	eend $?
+}
+
+stop() {
+	ebegin "Stopping MediaTek CONSYS Wi-Fi"
+	pkill -x wmt_loader 2>/dev/null || true
+	eend 0
+}

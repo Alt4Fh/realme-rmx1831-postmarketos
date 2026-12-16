@@ -1,0 +1,203 @@
+--- a/drivers/iio/adc/mt6359-auxadc.c
++++ b/drivers/iio/adc/mt6359-auxadc.c
+@@ -251,7 +251,7 @@
+ };
+ 
+ static const struct iio_chan_spec mt6358_auxadc_channels[] = {
+-	MTK_PMIC_IIO_CHAN(MT6358, bat_adc, BATADC, 0, 15, IIO_RESISTANCE),
++	MTK_PMIC_IIO_CHAN(MT6358, bat_adc, BATADC, 0, 15, IIO_VOLTAGE),
+ 	MTK_PMIC_IIO_CHAN(MT6358, cdt_v, VCDT, 2, 12, IIO_TEMP),
+ 	MTK_PMIC_IIO_CHAN(MT6358, batt_temp, BAT_TEMP, 3, 12, IIO_TEMP),
+ 	MTK_PMIC_IIO_CHAN(MT6358, chip_temp, CHIP_TEMP, 4, 12, IIO_TEMP),
+@@ -502,7 +502,7 @@
+ 	mt6358_stop_imp_conv(adc_dev);
+ 
+ 	if (vbat)
+-		*vbat = val_v;
++		*vbat = val_v & GENMASK(chan->scan_type.realbits - 1, 0);
+ 	if (ibat)
+ 		*ibat = 0;
+ 
+@@ -770,13 +770,8 @@
+ 
+ 	if (mask == IIO_CHAN_INFO_SCALE) {
+ 		*val = desc->r_ratio.numerator * cinfo->vref_mV;
+-
+-		if (desc->r_ratio.denominator > 1) {
+-			*val2 = desc->r_ratio.denominator;
+-			return IIO_VAL_FRACTIONAL;
+-		}
+-
+-		return IIO_VAL_INT;
++		*val2 = desc->r_ratio.denominator << chan->scan_type.realbits;
++		return IIO_VAL_FRACTIONAL;
+ 	}
+ 
+ 	scoped_guard(mutex, &adc_dev->lock) {
+--- a/drivers/power/supply/generic-adc-battery.c
++++ b/drivers/power/supply/generic-adc-battery.c
+@@ -13,14 +13,18 @@
+ #include <linux/jiffies.h>
+ #include <linux/errno.h>
+ #include <linux/init.h>
++#include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/slab.h>
+ #include <linux/iio/consumer.h>
+ #include <linux/iio/types.h>
+ #include <linux/of.h>
++#include <linux/property.h>
+ #include <linux/devm-helpers.h>
+ 
+ #define JITTER_DEFAULT 10 /* hope 10ms is enough */
++#define GAB_POLL_INTERVAL_MS 30000
++#define GAB_AMBIENT_TEMP_C 25
+ 
+ enum gab_chan_type {
+ 	GAB_VOLTAGE = 0,
+@@ -47,6 +51,8 @@
+ 	struct iio_channel *channel[GAB_MAX_CHAN_TYPE];
+ 	struct delayed_work bat_work;
+ 	int status;
++	int capacity;
++	bool capacity_valid;
+ 	struct gpio_desc *charge_finished;
+ };
+ 
+@@ -98,15 +104,54 @@
+ 	return ret;
+ }
+ 
++static int gab_compute_capacity(struct gab *adc_bat, int *cap)
++{
++	int volt_uv, ret;
++
++	if (!adc_bat->psy || !adc_bat->psy->battery_info ||
++	    !adc_bat->psy->battery_info->ocv_table[0])
++		return -ENODATA;
++
++	if (adc_bat->status == POWER_SUPPLY_STATUS_FULL) {
++		*cap = 100;
++		return 0;
++	}
++
++	ret = gab_read_channel(adc_bat, GAB_VOLTAGE, &volt_uv);
++	if (ret < 0)
++		return ret;
++
++	ret = power_supply_batinfo_ocv2cap(adc_bat->psy->battery_info,
++					   volt_uv, GAB_AMBIENT_TEMP_C);
++	if (ret < 0)
++		return ret;
++
++	*cap = clamp(ret, 0, 100);
++	return 0;
++}
++
+ static int gab_get_property(struct power_supply *psy,
+ 		enum power_supply_property psp, union power_supply_propval *val)
+ {
+ 	struct gab *adc_bat = to_generic_bat(psy);
++	int ret;
+ 
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_STATUS:
+ 		val->intval = adc_bat->status;
+ 		return 0;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = 1;
++		return 0;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		if (!adc_bat->capacity_valid) {
++			ret = gab_compute_capacity(adc_bat, &adc_bat->capacity);
++			if (ret < 0)
++				return ret;
++			adc_bat->capacity_valid = true;
++		}
++		val->intval = adc_bat->capacity;
++		return 0;
+ 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+ 		return gab_read_channel(adc_bat, GAB_VOLTAGE, &val->intval);
+ 	case POWER_SUPPLY_PROP_CURRENT_NOW:
+@@ -124,21 +169,42 @@
+ {
+ 	struct gab *adc_bat;
+ 	struct delayed_work *delayed_work;
+-	int status;
++	union power_supply_propval sup_val;
++	int status, prev_cap, new_cap, ret;
++	bool changed = false;
+ 
+ 	delayed_work = to_delayed_work(work);
+ 	adc_bat = container_of(delayed_work, struct gab, bat_work);
+ 	status = adc_bat->status;
++	prev_cap = adc_bat->capacity;
+ 
+-	if (!power_supply_am_i_supplied(adc_bat->psy))
+-		adc_bat->status =  POWER_SUPPLY_STATUS_DISCHARGING;
++	ret = power_supply_get_property_from_supplier(adc_bat->psy,
++						      POWER_SUPPLY_PROP_STATUS,
++						      &sup_val);
++	if (ret >= 0)
++		adc_bat->status = sup_val.intval;
++	else if (power_supply_am_i_supplied(adc_bat->psy) <= 0)
++		adc_bat->status = POWER_SUPPLY_STATUS_DISCHARGING;
+ 	else if (gab_charge_finished(adc_bat))
+ 		adc_bat->status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+ 	else
+ 		adc_bat->status = POWER_SUPPLY_STATUS_CHARGING;
+ 
+ 	if (status != adc_bat->status)
++		changed = true;
++
++	if (gab_compute_capacity(adc_bat, &new_cap) == 0) {
++		if (!adc_bat->capacity_valid || new_cap != prev_cap)
++			changed = true;
++		adc_bat->capacity = new_cap;
++		adc_bat->capacity_valid = true;
++	}
++
++	if (changed)
+ 		power_supply_changed(adc_bat->psy);
++
++	schedule_delayed_work(&adc_bat->bat_work,
++			      msecs_to_jiffies(GAB_POLL_INTERVAL_MS));
+ }
+ 
+ static irqreturn_t gab_charged(int irq, void *dev_id)
+@@ -183,7 +249,7 @@
+ 	 */
+ 	properties = devm_kcalloc(&pdev->dev,
+ 				  ARRAY_SIZE(gab_props) +
+-				  ARRAY_SIZE(gab_chan_name),
++				  ARRAY_SIZE(gab_chan_name) + 2,
+ 				  sizeof(*properties),
+ 				  GFP_KERNEL);
+ 	if (!properties)
+@@ -220,6 +286,12 @@
+ 	if (!any)
+ 		return dev_err_probe(&pdev->dev, -ENODEV, "Failed to get any ADC channel\n");
+ 
++	if (device_property_present(&pdev->dev, "monitored-battery")) {
++		properties[index++] = POWER_SUPPLY_PROP_PRESENT;
++		if (adc_bat->channel[GAB_VOLTAGE])
++			properties[index++] = POWER_SUPPLY_PROP_CAPACITY;
++	}
++
+ 	/*
+ 	 * Total number of properties is equal to static properties
+ 	 * plus the dynamic properties.Some properties may not be set
+--- a/drivers/power/supply/bq25890_charger.c
++++ b/drivers/power/supply/bq25890_charger.c
+@@ -1021,7 +1021,10 @@
+ 
+ static int bq25890_power_supply_init(struct bq25890_device *bq)
+ {
+-	struct power_supply_config psy_cfg = { .drv_data = bq, };
++	struct power_supply_config psy_cfg = {
++		.drv_data = bq,
++		.fwnode = dev_fwnode(bq->dev),
++	};
+ 
+ 	/* Get ID for the device */
+ 	mutex_lock(&bq25890_id_mutex);

@@ -1,0 +1,137 @@
+maintainer="Jack 'Kekzoz' Knightly <J__A__K@hotmail.com>"
+pkgname=linux-postmarketos-mediatek-mt6771
+pkgver=7.3_rc3
+pkgrel=38
+pkgdesc="Upstream kernel for MT6771-based devices"
+arch="aarch64"
+url="https://git.kernel.org"
+license="GPL-2.0-only"
+makedepends="
+	android-tools-mkdtboimg
+	bison
+	clang
+	elfutils-dev
+	findutils
+	flex
+	linux-headers
+	lld
+	llvm
+	openssl-dev
+	pahole
+	perl
+	postmarketos-installkernel
+	python3
+	zstd
+"
+source="https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/snapshot/linux-${pkgver/_/-}.tar.gz
+	0001-hx83112a_touchscreen.patch
+	0002-add-mt6771-gigaset-gs4.patch
+	0003-add-mt6771-realme-rmx1831.patch
+	0004-fix-mt6771-u2phy-force-vbus.patch
+	0005-fix-lm3697-boost-ctl.patch
+	0006-fix-mt6771-wdt-reboot.patch
+	0007-fix-mt6358-poweroff.patch
+	0009-drm-panel-hx83112a-oppo18611.patch
+	0010-drm-mediatek-fix-dsi-probe-order.patch
+	0011-input-mtk-pmic-keys-fix-mt6358-lprst.patch
+	0012-input-himax-hx83112a-spi-noflash.patch
+	0013-asoc-mt8183-add-mt6771-tfa9890-card.patch
+	0014-asoc-mt8183-fix-runtime-pm-regcache-order.patch
+	0015-iio-add-stk3332-and-lis2hh12-spi.patch
+	0016-power-and-auxadc-battery-capacity.patch
+	0017-iio-light-add-tsl2540.patch
+	0018-asoc-mt6358-add-accdet.patch
+	config-${pkgname#linux-}.$arch
+	mtk-consys-7.3.tar.gz
+"
+options="
+	!strip
+	!check
+	!tracedeps
+	pmb:cross-native
+"
+builddir="$srcdir"/linux-${pkgver/_/-}
+
+# Used internally by pmbootstrap. Don't touch.
+# TODO: Remove once minimum default pmbootstrap version supports
+# kernel packages without '_flavor' and '_config'.
+_config="config-${pkgname#linux-}.$arch"
+_flavor="${pkgname#linux-}"
+
+_carch="arm64"
+
+prepare() {
+	default_prepare
+	cp "$srcdir"/config-${pkgname#linux-}.$arch .config
+}
+
+build() {
+	unset LDFLAGS
+	make ARCH="$_carch" LLVM=1 \
+		KBUILD_BUILD_VERSION="$((pkgrel + 1))-${pkgname#linux-}"
+	make -C "$builddir" M="$srcdir"/mtk-consys-7.3 \
+		ARCH="$_carch" LLVM=1 modules
+}
+
+package() {
+	mkdir -p "$pkgdir"/boot
+
+	make zinstall modules_install dtbs_install \
+		ARCH="$_carch" \
+		LLVM=1 \
+		INSTALL_PATH="$pkgdir"/boot \
+		INSTALL_MOD_PATH="$pkgdir"/usr \
+		INSTALL_MOD_STRIP=1 \
+		INSTALL_DTBS_PATH="$pkgdir"/boot/dtbs
+
+	make -C "$builddir" M="$srcdir"/mtk-consys-7.3 \
+		ARCH="$_carch" \
+		LLVM=1 \
+		INSTALL_MOD_PATH="$pkgdir"/usr \
+		INSTALL_MOD_STRIP=1 \
+		modules_install
+
+	rm -f "$pkgdir"/usr/lib/modules/*/build "$pkgdir"/usr/lib/modules/*/source
+
+	install -Dm644 "$builddir"/include/config/kernel.release \
+		"$pkgdir"/usr/share/kernel/${pkgname#linux-}/kernel.release
+	install -Dm644 "$builddir"/Module.symvers \
+		"$pkgdir"/usr/share/kernel/${pkgname#linux-}/Module.symvers
+	install -Dm644 "$builddir"/.config \
+		"$pkgdir"/usr/share/kernel/${pkgname#linux-}/config
+
+	dtbodir="$builddir"/arch/arm64/boot/dts/mediatek
+
+	mkdtboimg create "$pkgdir"/boot/mt6771-gigaset-gs4-minimal-dtbo.img \
+		"$dtbodir"/mt6771-gigaset-gs4-minimal-dtbo.dtb
+
+	mkdtboimg create "$pkgdir"/boot/mt6771-realme-rmx1831-minimal-dtbo.img \
+		"$dtbodir"/mt6771-realme-rmx1831-minimal-dtbo.dtb
+
+	# If multiple devices with dtbos start using the same linux package,
+	# the below line ought to be removed and a deviceinfo variable created for dtbos.
+	cp "$pkgdir"/boot/mt6771-gigaset-gs4-minimal-dtbo.img "$pkgdir"/boot/dtbo.img
+}
+
+sha512sums="
+d8ba9027742e20fe2568b9231616077837a51160c0361373ee8fa50afa746133bd9c5cfd198f364a4919113dbb135b7c16f2c90c33ab41f83c750c2f92a88611  linux-7.3-rc3.tar.gz
+2f19d41265aa2820e69ab65451bca0ed4c470489e38a4d3e31d56437f2f9495bb7071860a55107449d142151b6c89e9e72da666112b41bc325e9462460534ce5  0001-hx83112a_touchscreen.patch
+8aa1a98f54103d940fda3c2e1e31af03d433c617be15dcfdc578baa04cf493da2d7a7d8c5200b48d2c53514bd1c65c6b8fb34d79bee632414b2faf25f1ce03b8  0002-add-mt6771-gigaset-gs4.patch
+9e06d0b5d381767b722ceeaefecc88812c4dd0f7e3ada10b5c3e7ec8c2a4b3acf61c807a70ba43d003ad955a6ffb15ee0e7462b650a123ef4a245b0ac301e30d  0003-add-mt6771-realme-rmx1831.patch
+d60c9a2a17e2ff4c1b52db5fe999e3d46e2753e7449b86baa10adfa5cffb88623fa3e0d1a79acb4c9bd854fcaab715aee15da70f8cb665ce6445f61785783bca  0004-fix-mt6771-u2phy-force-vbus.patch
+67fb82ec8e38df42ee07738195b20be121ac51c920a93a4a28733412a37b61271baa6fe896bff3fdf1f86aa4768e13416b80270c3a3bf7a5c3e2a0bd2cde2c3d  0005-fix-lm3697-boost-ctl.patch
+63035698315553bf2bf939c63fd49ad5c2d041d7dd7eaff67dcb8f0d5dc9f0f6bbed254fdacb541cf1b9631b9c5b05a7e01ec7254709483a1ef90e6b2b30fde0  0006-fix-mt6771-wdt-reboot.patch
+3332df88d24c6fdcc1157d897ba53871390fd4474e0d5a4d2077104fccd301f7834411442078208f7bd5762c1a5f9dc91636e431f389064ca81a608dc7282b44  0007-fix-mt6358-poweroff.patch
+c3b4b4e1e45cae5a9300514e6052556d23fdbb13548425e976090f4e08ff3b1ba15228215c005f218467fac6c9e20b457c876f06c0b32861432d6da8e8bd0fef  0009-drm-panel-hx83112a-oppo18611.patch
+c585dcd2727208012ca3501773dbc3a4bff217cddeec792e13cf73326915c3809ecbc61393fa96c12fadb5696a1e008cc25529cbc787c0a4d670d7bd9174e456  0010-drm-mediatek-fix-dsi-probe-order.patch
+701eb9aa57c1bc1d8627e1cc235b4d1e29a61af9b1c221af6e7ee96da344c5062fe330e17b7dfcd78231d48b0822ab088b0d682e8de5724d7931b66cbf7a3c22  0011-input-mtk-pmic-keys-fix-mt6358-lprst.patch
+6c7e4a4118d52acbcec65c71c535f8824646f78acbb7d9ba4955e82c400e677e390be3337c00df418e61d75e650cfb70e93d11541e9f5b49146c56d682792b63  0012-input-himax-hx83112a-spi-noflash.patch
+5e9c6d299204bc8855539841c9073b338e2aee173be0e33790aa74a37fe4d41bad9ff44d56bd4f1d815b501ae0a7fcf3af926f12c64aae42ae0dded3343596f4  0013-asoc-mt8183-add-mt6771-tfa9890-card.patch
+6f758bb131de06bd334b2340f36a573ab6616ecbe63aed7bda5a4fb6b10f68f23e539e5f59a99c8f4056c25c5af2483ef4f238dbb925c096f8d984126088c6c4  0014-asoc-mt8183-fix-runtime-pm-regcache-order.patch
+3ad02de9fb139e02b716d970041f807321512cdc6bacede3fd2f7e4d800b7086024a6c071a78870b8ed5ba99c647815ab52199e52485ed7a3ada1bd36924b222  0015-iio-add-stk3332-and-lis2hh12-spi.patch
+cd778f931cd4c255237f82052a8861323d5758bfb16c8d41fdfc21ac1d54d56463bcd2cac67b8f670e8bf52b13e4d94573f0adeac2e884501c691a6261527775  0016-power-and-auxadc-battery-capacity.patch
+f56edb730c781c0803fac040f4806971f2bc5b865bd0ae271a752539495427e7ae5269a77c500f348e314a489e1f26d61d8c4a8855486af4e725b444d4961641  0017-iio-light-add-tsl2540.patch
+4347c4884daf49ed0000eadc26898fb95aac99a1808e9ba55fe7c73dd5ed33c9ad20b54e818b2892af288d4fc7e989da296b145d2c8ee2f9a0700989b5986a36  0018-asoc-mt6358-add-accdet.patch
+c24d88fa96f0641689f91e35e38e881aff8527754c0c988828c5627efb48d596e638cab222212d62b3b6510c579dd0e0a2699d965fdb033bb2090f23ab2e586a  config-postmarketos-mediatek-mt6771.aarch64
+c9de9fbeec23052363d9dc64f58b105d6ee39b9f35b9d938803f450cfaaed46212221d8cb9d5b18911a036f97cab084d5f3365bb4a722b581c42e2c53a9075e6  mtk-consys-7.3.tar.gz
+"

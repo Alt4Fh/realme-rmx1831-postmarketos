@@ -1,0 +1,61 @@
+From: Altaf <altaf@postmarketos.org>
+Subject: [PATCH] drm/mediatek: quiesce bootloader DSI IRQs and register IRQ/bridge before host_register
+
+1. Clear DSI_INTEN and DSI_INTSTA before devm_request_irq() so bootloader-active
+   DSI video mode interrupts do not fire before mtk_dsi_poweron() resets DSI.
+2. Bound the DSI_BUSY RACK poll in mtk_dsi_irq() so an active video-mode DSI
+   cannot hang CPU0 indefinitely in hardirq context.
+3. Register DSI IRQ and populate bridge.of_node/bridge.type before
+   mipi_dsi_host_register(), which can synchronously probe the panel and trigger
+   drm_client_setup() before mtk_dsi_probe() returns.
+
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -649,10 +649,12 @@
+ 	status = readl(dsi->regs + DSI_INTSTA) & flag;
+ 
+ 	if (status) {
++		int retry = 1000;
++
+ 		do {
+ 			mtk_dsi_mask(dsi, DSI_RACK, RACK, RACK);
+ 			tmp = readl(dsi->regs + DSI_INTSTA);
+-		} while (tmp & DSI_BUSY);
++		} while ((tmp & DSI_BUSY) && --retry);
+ 
+ 		mtk_dsi_mask(dsi, DSI_INTSTA, status, 0);
+ 		mtk_dsi_irq_data_set(dsi, status);
+@@ -1247,20 +1249,27 @@
+ 
+ 	platform_set_drvdata(pdev, dsi);
+ 
+-	ret = mipi_dsi_host_register(&dsi->host);
+-	if (ret < 0)
+-		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
++	if (!clk_prepare_enable(dsi->engine_clk)) {
++		if (!clk_prepare_enable(dsi->digital_clk)) {
++			writel(0, dsi->regs + DSI_INTEN);
++			writel(0, dsi->regs + DSI_INTSTA);
++			clk_disable_unprepare(dsi->digital_clk);
++		}
++		clk_disable_unprepare(dsi->engine_clk);
++	}
+ 
+ 	ret = devm_request_irq(&pdev->dev, irq_num, mtk_dsi_irq,
+ 			       IRQF_TRIGGER_NONE, dev_name(&pdev->dev), dsi);
+-	if (ret) {
+-		mipi_dsi_host_unregister(&dsi->host);
++	if (ret)
+ 		return dev_err_probe(&pdev->dev, ret, "Failed to request DSI irq\n");
+-	}
+ 
+ 	dsi->bridge.of_node = dev->of_node;
+ 	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
+ 
++	ret = mipi_dsi_host_register(&dsi->host);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
++
+ 	return 0;
+ }
+ 
