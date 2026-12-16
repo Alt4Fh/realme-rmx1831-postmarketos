@@ -25,7 +25,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            git openssl python3 python3-pip qemu-user-static binfmt-support
+            git openssl python3 python3-pip qemu-user-binfmt binfmt-support
+          sudo modprobe binfmt_misc || true
+          if ! mount | grep -q /proc/sys/fs/binfmt_misc; then
+            sudo mount -t binfmt_misc none /proc/sys/fs/binfmt_misc || true
+          fi
 
       - name: Install pmbootstrap and clone pmaports
         run: |
