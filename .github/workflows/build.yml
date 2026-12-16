@@ -1,0 +1,86 @@
+name: Build postmarketOS Packages (realme-rmx1831)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Maximize free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git openssl python3 python3-pip qemu-user-static binfmt-support
+
+      - name: Install pmbootstrap and clone pmaports
+        run: |
+          pip3 install --user --break-system-packages git+https://gitlab.nura.eco/nura/pmbootstrap.git
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          git clone --depth=1 https://gitlab.nura.eco/nura/pmaports.git "$RUNNER_TEMP/pmaports"
+          cp -a device/testing/* "$RUNNER_TEMP/pmaports/device/testing/"
+
+      - name: Configure pmbootstrap
+        run: |
+          mkdir -p "$HOME/.config" "$RUNNER_TEMP/pmbootstrap_work"
+          cat <<EOF > "$HOME/.config/pmbootstrap_v3.cfg"
+          [pmbootstrap]
+          aports = $RUNNER_TEMP/pmaports
+          ccache_size = 5G
+          device = realme-rmx1831
+          hostname = realme-rmx1831
+          is_default_channel = True
+          service_manager = openrc
+          ssh_keys = False
+          sudo_timer = True
+          timezone = UTC
+          ui = none
+          ui_extras = False
+          user = user
+          work = $RUNNER_TEMP/pmbootstrap_work
+          EOF
+          "$HOME/.local/bin/pmbootstrap" --version
+
+      - name: Verify APKBUILD checksums
+        run: |
+          for pkg in device-realme-rmx1831 firmware-realme-rmx1831; do
+            (cd "$RUNNER_TEMP/pmaports/device/testing/$pkg" && \
+              sha512sum -c <(sed -n '/sha512sums="/,/"/p' APKBUILD | grep -v 'sha512sums="' | grep -v '^"$'))
+          done
+          (cd "$RUNNER_TEMP/pmaports/device/testing/linux-postmarketos-mediatek-mt6771" && \
+            sha512sum -c <(grep -v "linux-7.3-rc3.tar.gz" APKBUILD | sed -n '/sha512sums="/,/"/p' | grep -v 'sha512sums="' | grep -v '^"$'))
+
+      - name: Build aarch64 packages
+        run: |
+          "$HOME/.local/bin/pmbootstrap" -y --details-to-stdout -t 1800 \
+            build --arch=aarch64 --lax \
+            firmware-realme-rmx1831 \
+            linux-postmarketos-mediatek-mt6771 \
+            device-realme-rmx1831
+
+      - name: Collect built packages
+        run: |
+          mkdir -p "$RUNNER_TEMP/artifacts"
+          cp -av "$RUNNER_TEMP/pmbootstrap_work/packages/edge/aarch64/"* "$RUNNER_TEMP/artifacts/"
+          ls -lh "$RUNNER_TEMP/artifacts/"
+
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rmx1831-pmos-packages-aarch64
+          path: ${{ runner.temp }}/artifacts/*
+          if-no-files-found: error
