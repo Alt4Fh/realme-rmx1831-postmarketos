@@ -1,0 +1,1 @@
+SUBSYSTEM=="sound", SUBSYSTEMS=="platform", DRIVERS=="snd_aloop", ENV{PULSE_IGNORE}="1"

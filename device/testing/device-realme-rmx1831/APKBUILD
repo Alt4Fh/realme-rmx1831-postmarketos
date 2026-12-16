@@ -3,7 +3,7 @@ maintainer=""
 pkgname=device-realme-rmx1831
 pkgdesc="Realme U1"
 pkgver=1
-pkgrel=18
+pkgrel=19
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -19,8 +19,11 @@ depends="
 makedepends="devicepkg-dev"
 subpackages="$pkgname-openrc"
 source="
+	91-realme-rmx1831-audio.rules
+	HiFi.conf
 	deviceinfo
 	kernel-cmdline.conf
+	mt6771_mt6358_tfa9890.conf
 	mtk-wifi.initd
 	wmt_loader.c
 "
@@ -34,6 +37,17 @@ build() {
 package() {
 	devicepkg_package $startdir $pkgname
 	install -Dm755 "$srcdir"/wmt_loader "$pkgdir"/usr/bin/wmt_loader
+	install -Dm644 "$srcdir"/91-realme-rmx1831-audio.rules \
+		"$pkgdir"/etc/udev/rules.d/91-realme-rmx1831-audio.rules
+	install -Dm644 "$srcdir"/mt6771_mt6358_tfa9890.conf \
+		"$pkgdir"/usr/share/alsa/ucm2/MediaTek/mt6771/mt6771_mt6358_tfa9890/mt6771_mt6358_tfa9890.conf
+	install -Dm644 "$srcdir"/HiFi.conf \
+		"$pkgdir"/usr/share/alsa/ucm2/MediaTek/mt6771/mt6771_mt6358_tfa9890/HiFi.conf
+	mkdir -p "$pkgdir"/usr/share/alsa/ucm2/conf.d/mt6771_mt6358_t
+	ln -s ../../MediaTek/mt6771/mt6771_mt6358_tfa9890/mt6771_mt6358_tfa9890.conf \
+		"$pkgdir"/usr/share/alsa/ucm2/conf.d/mt6771_mt6358_t/mt6771_mt6358_tfa9890.conf
+	ln -s ../../MediaTek/mt6771/mt6771_mt6358_tfa9890/mt6771_mt6358_tfa9890.conf \
+		"$pkgdir"/usr/share/alsa/ucm2/conf.d/mt6771_mt6358_t/mt6771_mt6358_t.conf
 }
 
 openrc() {
@@ -45,8 +59,11 @@ openrc() {
 }
 
 sha512sums="
+07781218d2eeae0e5fe8c39a67966a3e3f8231ab9f23122e5f9f720faf3e56df42ba0aa43827756da34e6d30fcb2dd8fa3fc2dfc3a3abe6682502bbb0b0f6888  91-realme-rmx1831-audio.rules
+ce6a8779aff2aac6278a3e3e5cbc5e65d36c099f060781c49b57a1b927d8c60444e89c59004a8d0ef1fb9a6f9ce8bb52b2c35b02c03ef7875aa7a3117138f74d  HiFi.conf
 4c38c13429679a23e5a05eee72d73be25af0a40aa8f79a85f7df545d12bb702db050db20375fd7aa1cd012a255d247852005a869aeef3791ee5f946a14aabfaa  deviceinfo
 8b9a1a3f2bbb1ba8e9edae4686e0341e4cd34dc5f389513a475927541fd04b440cf45ea904b7d2f28e0fb306a5277ff712db43405658b7c1ddfcfe80588d9b7e  kernel-cmdline.conf
+d779de1f6fb8d63c999a9231477acaec646dda24e2aa0915afb1f88588015bfa71ba716790d841e877bd1384da736d585d87b8332192d3a1e617363d53f61056  mt6771_mt6358_tfa9890.conf
 6a5e6251935891eda797db0e4aaca1f0db88c4f89bd54f9d45a1bfebe25ab885093d19f6b2c7bde6cd4262bdf9ab96d999203ca55d4ebccda5a9639c853d07f2  mtk-wifi.initd
 744b9043234a9d40c67dda81b286c5c0deb27b40f796ae5c7f3f5fb9e93ff6655c8a86fa41ea8c89539508e82f95721c4d07509a797a933276eb3023c0da31d7  wmt_loader.c
 "
