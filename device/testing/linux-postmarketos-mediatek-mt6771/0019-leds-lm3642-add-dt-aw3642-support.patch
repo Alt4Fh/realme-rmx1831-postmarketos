@@ -1,0 +1,178 @@
+From: Altaf <altaf@postmarketos.org>
+Subject: [PATCH] leds: lm3642: add Device Tree, VIO supply, and AW3642 support
+
+Allow probing leds-lm3642 from Device Tree without platform_data, request
+an optional "vio" supply (used on MT6771/RMX1831 where VCAMIO powers the
+I2C4 flash bus), and auto-detect the Awinic AW3642 second-source IC
+(chip ID 0x36 in register 0x00), which sits at the same 0x63 I2C address
+but uses 0x01/0x03/0x05/0x08 control registers.
+
+--- a/drivers/leds/leds-lm3642.c	2026-09-14 03:08:02.000000000 +0530
++++ b/drivers/leds/leds-lm3642.c	2026-12-16 17:01:12.574749587 +0530
+@@ -8,9 +8,12 @@
+ #include <linux/fs.h>
+ #include <linux/i2c.h>
+ #include <linux/leds.h>
++#include <linux/minmax.h>
++#include <linux/mod_devicetable.h>
+ #include <linux/module.h>
+ #include <linux/platform_data/leds-lm3642.h>
+ #include <linux/platform_device.h>
++#include <linux/regulator/consumer.h>
+ #include <linux/regmap.h>
+ #include <linux/slab.h>
+ 
+@@ -62,6 +65,15 @@
+ 	MODES_FLASH
+ };
+ 
++#define AW3642_CHIP_ID			0x36
++#define AW3642_REG_ENABLE		0x01
++#define AW3642_REG_FLASH_CUR		0x03
++#define AW3642_REG_TORCH_CUR		0x05
++#define AW3642_REG_TIMING		0x08
++#define AW3642_ENABLE_STANDBY		0x03
++#define AW3642_ENABLE_TORCH		0x0B
++#define AW3642_ENABLE_FLASH		0x0F
++
+ struct lm3642_chip_data {
+ 	struct device *dev;
+ 
+@@ -77,6 +89,7 @@
+ 	enum lm3642_strobe_pin_enable strobe_pin;
+ 	enum lm3642_tx_pin_enable tx_pin;
+ 
++	bool is_aw3642;
+ 	struct lm3642_platform_data *pdata;
+ 	struct regmap *regmap;
+ 	struct mutex lock;
+@@ -88,11 +101,27 @@
+ static int lm3642_chip_init(struct lm3642_chip_data *chip)
+ {
+ 	int ret;
+-	struct lm3642_platform_data *pdata = chip->pdata;
++	unsigned int id = 0;
++
++	ret = regmap_read(chip->regmap, REG_FILT_TIME, &id);
++	if (ret < 0) {
++		dev_err(chip->dev, "Failed to read chip ID register\n");
++		return ret;
++	}
++
++	if ((id & 0xff) == AW3642_CHIP_ID) {
++		chip->is_aw3642 = true;
++		dev_info(chip->dev, "Detected AW3642 flash LED controller\n");
++		ret = regmap_write(chip->regmap, AW3642_REG_ENABLE,
++				   AW3642_ENABLE_STANDBY);
++		if (ret < 0)
++			return ret;
++		return regmap_write(chip->regmap, AW3642_REG_TIMING, 0x19);
++	}
+ 
+ 	/* set enable register */
+ 	ret = regmap_update_bits(chip->regmap, REG_ENABLE, EX_PIN_ENABLE_MASK,
+-				 pdata->tx_pin);
++				 chip->tx_pin);
+ 	if (ret < 0)
+ 		dev_err(chip->dev, "Failed to update REG_ENABLE Register\n");
+ 	return ret;
+@@ -102,7 +131,35 @@
+ static int lm3642_control(struct lm3642_chip_data *chip,
+ 			  u8 brightness, enum lm3642_mode opmode)
+ {
+-	int ret;
++	int ret = 0;
++
++	if (chip->is_aw3642) {
++		if (!brightness)
++			opmode = MODES_STASNDBY;
++
++		switch (opmode) {
++		case MODES_TORCH:
++			ret = regmap_write(chip->regmap, AW3642_REG_TORCH_CUR,
++					   clamp_val(brightness * 5, 1, 44));
++			if (ret < 0)
++				return ret;
++			return regmap_write(chip->regmap, AW3642_REG_ENABLE,
++					    AW3642_ENABLE_TORCH);
++		case MODES_FLASH:
++			ret = regmap_write(chip->regmap, AW3642_REG_FLASH_CUR,
++					   clamp_val(brightness * 3 - 1, 1, 44));
++			if (ret < 0)
++				return ret;
++			return regmap_write(chip->regmap, AW3642_REG_ENABLE,
++					    AW3642_ENABLE_FLASH);
++		case MODES_INDIC:
++		case MODES_STASNDBY:
++			return regmap_write(chip->regmap, AW3642_REG_ENABLE,
++					    AW3642_ENABLE_STANDBY);
++		default:
++			return -EINVAL;
++		}
++	}
+ 
+ 	ret = regmap_read(chip->regmap, REG_FLAG, &chip->last_flag);
+ 	if (ret < 0) {
+@@ -299,10 +356,9 @@
+ 		return -EOPNOTSUPP;
+ 	}
+ 
+-	if (pdata == NULL) {
+-		dev_err(&client->dev, "needs Platform Data.\n");
+-		return -ENODATA;
+-	}
++	err = devm_regulator_get_enable_optional(&client->dev, "vio");
++	if (err && err != -ENODEV)
++		return dev_err_probe(&client->dev, err, "Failed to enable vio supply\n");
+ 
+ 	chip = devm_kzalloc(&client->dev,
+ 			    sizeof(struct lm3642_chip_data), GFP_KERNEL);
+@@ -312,9 +368,11 @@
+ 	chip->dev = &client->dev;
+ 	chip->pdata = pdata;
+ 
+-	chip->tx_pin = pdata->tx_pin;
+-	chip->torch_pin = pdata->torch_pin;
+-	chip->strobe_pin = pdata->strobe_pin;
++	if (pdata) {
++		chip->tx_pin = pdata->tx_pin;
++		chip->torch_pin = pdata->torch_pin;
++		chip->strobe_pin = pdata->strobe_pin;
++	}
+ 
+ 	chip->regmap = devm_regmap_init_i2c(client, &lm3642_regmap);
+ 	if (IS_ERR(chip->regmap)) {
+@@ -384,20 +442,32 @@
+ 	led_classdev_unregister(&chip->cdev_indicator);
+ 	led_classdev_unregister(&chip->cdev_torch);
+ 	led_classdev_unregister(&chip->cdev_flash);
+-	regmap_write(chip->regmap, REG_ENABLE, 0);
++	if (chip->is_aw3642)
++		regmap_write(chip->regmap, AW3642_REG_ENABLE, AW3642_ENABLE_STANDBY);
++	else
++		regmap_write(chip->regmap, REG_ENABLE, 0);
+ }
+ 
+ static const struct i2c_device_id lm3642_id[] = {
+ 	{ .name = LM3642_NAME },
++	{ .name = "aw3642" },
+ 	{ }
+ };
+ 
+ MODULE_DEVICE_TABLE(i2c, lm3642_id);
+ 
++static const struct of_device_id lm3642_of_match[] = {
++	{ .compatible = "ti,lm3642" },
++	{ .compatible = "awinic,aw3642" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, lm3642_of_match);
++
+ static struct i2c_driver lm3642_i2c_driver = {
+ 	.driver = {
+ 		   .name = LM3642_NAME,
+ 		   .pm = NULL,
++		   .of_match_table = lm3642_of_match,
+ 		   },
+ 	.probe = lm3642_probe,
+ 	.remove = lm3642_remove,

@@ -237,7 +237,7 @@ new file mode 100644
 index 0000000..9009b58
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
-@@ -0,0 +1,874 @@
+@@ -0,0 +1,926 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Device Tree Source for Realme U1 (RMX1831)
@@ -697,6 +697,21 @@ index 0000000..9009b58
 +	};
 +};
 +
++&i2c4 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c4_pins>;
++	clock-frequency = <400000>;
++	mediatek,ch-offset = <0x100>;
++	mediatek,i2c-sec-id = <4>;
++	status = "okay";
++
++	flash_led: led-controller@63 {
++		compatible = "ti,lm3642";
++		reg = <0x63>;
++		vio-supply = <&mt6358_vcamio_reg>;
++	};
++};
++
 +&i2c5 {
 +	pinctrl-names = "default";
 +	pinctrl-0 = <&i2c5_pins>;
@@ -717,6 +732,10 @@ index 0000000..9009b58
 +		ti,minimum-sys-voltage = <3500000>;
 +		ti,boost-voltage = <5000000>;
 +		ti,boost-max-current = <1000000>;
++
++		usb_otg_vbus: usb-otg-vbus {
++			regulator-name = "usb-otg-vbus";
++		};
 +	};
 +};
 +
@@ -931,6 +950,14 @@ index 0000000..9009b58
 +		};
 +	};
 +
++	i2c4_pins: i2c4-pins {
++		pins_bus {
++			pinmux = <PINMUX_GPIO105__FUNC_SCL4>,
++				 <PINMUX_GPIO106__FUNC_SDA4>;
++			mediatek,pull-up-adv = <3>;
++		};
++	};
++
 +	i2c5_pins: i2c5-pins {
 +		pins_bus {
 +			pinmux = <PINMUX_GPIO48__FUNC_SCL5>,
@@ -950,6 +977,14 @@ index 0000000..9009b58
 +			pinmux = <PINMUX_GPIO91__FUNC_GPIO91>;
 +			input-enable;
 +			bias-disable;
++		};
++	};
++
++	usb_id_pins: usb-id-pins {
++		pins_id {
++			pinmux = <PINMUX_GPIO41__FUNC_GPIO41>;
++			input-enable;
++			mediatek,pull-up-adv = <1>;
 +		};
 +	};
 +
@@ -1099,9 +1134,26 @@ index 0000000..9009b58
 +&ssusb {
 +	phys = <&u2port0 PHY_TYPE_USB2>;
 +	maximum-speed = "high-speed";
-+	dr_mode = "peripheral";
++	dr_mode = "otg";
++	usb-role-switch;
++	role-switch-default-mode = "peripheral";
 +	vusb33-supply = <&mt6358_vusb_reg>;
++	vbus-supply = <&usb_otg_vbus>;
 +	mediatek,u3p-dis-msk = <0x1>;
++	status = "okay";
++
++	connector {
++		compatible = "gpio-usb-b-connector", "usb-b-connector";
++		label = "micro-USB";
++		type = "micro";
++		pinctrl-names = "default";
++		pinctrl-0 = <&usb_id_pins>;
++		id-gpios = <&pio 41 GPIO_ACTIVE_HIGH>;
++	};
++};
++
++&usb_host {
++	vusb33-supply = <&mt6358_vusb_reg>;
 +	status = "okay";
 +};
 +
