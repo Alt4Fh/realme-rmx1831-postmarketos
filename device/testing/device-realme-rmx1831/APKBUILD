@@ -3,13 +3,14 @@ maintainer=""
 pkgname=device-realme-rmx1831
 pkgdesc="Realme U1"
 pkgver=1
-pkgrel=19
+pkgrel=20
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
 options="!check !archcheck"
 depends="
 	firmware-realme-rmx1831
+	linux-firmware-mediatek
 	linux-postmarketos-mediatek-mt6771
 	mkbootimg
 	postmarketos-base

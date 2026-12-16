@@ -237,7 +237,7 @@ new file mode 100644
 index 0000000..9009b58
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
-@@ -0,0 +1,926 @@
+@@ -0,0 +1,931 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Device Tree Source for Realme U1 (RMX1831)
@@ -1106,6 +1106,11 @@ index 0000000..9009b58
 +&mt6358keys {
 +	mediatek,long-press-mode = <1>;
 +	power-off-time-sec = <0>;
++};
++
++&scp {
++	firmware-name = "mediatek/mt8183/scp.img";
++	status = "okay";
 +};
 +
 +&spi3 {
