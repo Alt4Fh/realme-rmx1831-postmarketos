@@ -1,0 +1,366 @@
+--- a/drivers/media/platform/mediatek/vcodec/encoder/venc/venc_h264_if.c	2026-12-16 21:28:25.757229198 +0530
++++ b/drivers/media/platform/mediatek/vcodec/encoder/venc/venc_h264_if.c	2026-12-16 21:28:39.077213924 +0530
+@@ -7,7 +7,9 @@
+  */
+ 
+ #include <linux/interrupt.h>
++#include <linux/io.h>
+ #include <linux/kernel.h>
++#include <linux/of.h>
+ #include <linux/slab.h>
+ 
+ #include "../mtk_vcodec_enc_drv.h"
+@@ -228,6 +230,329 @@
+ 	return readl(inst->hw_base + addr);
+ }
+ 
++static inline void h264_write_reg(struct venc_h264_inst *inst, u32 addr, u32 val)
++{
++	writel(val, inst->hw_base + addr);
++}
++
++static inline u32 vsi_u32(const u32 *vsi, u32 byte_ofs)
++{
++	return vsi[byte_ofs >> 2];
++}
++
++static inline u8 vsi_u8(const u32 *vsi, u32 byte_ofs)
++{
++	return ((const u8 *)vsi)[byte_ofs];
++}
++
++static void mt6771_h264_hal_reset(struct venc_h264_inst *inst)
++{
++	h264_write_reg(inst, 0x0a8, 0);
++	h264_write_reg(inst, 0x0a8, 0);
++	(void)h264_read_reg(inst, 0x0a8);
++	h264_write_reg(inst, 0x0a8, 1);
++	(void)h264_read_reg(inst, 0x0a8);
++}
++
++static int mt6771_h264_hal_cfg(struct venc_h264_inst *inst, const u32 *vsi)
++{
++	u32 prof = vsi_u32(vsi, 0x14c);
++	u32 prof_idx;
++	u32 fmt = vsi_u32(vsi, 0x0b0);
++	u32 fourcc = vsi_u32(vsi, 0x000);
++	u32 mb_w = (vsi_u32(vsi, 0x0a8) + 15) >> 4;
++	u32 mb_h = (vsi_u32(vsi, 0x0ac) + 15) >> 4;
++	u32 buf_mb_w = (vsi_u32(vsi, 0x0b4) + 15) >> 4;
++	u32 c_mb_w;
++	u32 rc_frame = vsi_u32(vsi, 0x120);
++	u32 fps = vsi_u32(vsi, 0x128);
++	u32 reg08, reg0c, reg48, reg4c;
++	u32 r1, r2, r4;
++
++	h264_write_reg(inst, 0x004,
++		       (vsi_u32(vsi, 0x0c0) << 24) +
++		       (vsi_u32(vsi, 0x0c4) << 26) +
++		       vsi_u32(vsi, 0x154) +
++		       (vsi_u32(vsi, 0x0bc) << 14));
++
++	if (prof == 66)
++		prof_idx = 0;
++	else if (prof == 77)
++		prof_idx = 1;
++	else if (prof == 100)
++		prof_idx = 2;
++	else
++		return -EINVAL;
++
++	reg08 = (vsi_u32(vsi, 0x0e0) << 19) +
++		(vsi_u32(vsi, 0x0cc) << 26) +
++		vsi_u32(vsi, 0x0dc) +
++		(vsi_u32(vsi, 0x0e4) << 18) +
++		(vsi_u32(vsi, 0x0e8) << 17) +
++		(vsi_u32(vsi, 0x0ec) << 16) +
++		(vsi_u32(vsi, 0x0c8) << 10) +
++		(vsi_u32(vsi, 0x0d0) << 3) +
++		(vsi_u32(vsi, 0x0d4) << 2) +
++		(vsi_u32(vsi, 0x0d8) << 1) +
++		((vsi_u32(vsi, 0x11c) >> 4) << 24) +
++		((vsi_u32(vsi, 0x118) >> 4) << 21) +
++		((vsi_u32(vsi, 0x114) >> 4) << 8) +
++		((vsi_u32(vsi, 0x110) >> 4) << 5);
++	h264_write_reg(inst, 0x008, reg08);
++
++	reg0c = (vsi_u32(vsi, 0x0fc) << 20) +
++		(vsi_u32(vsi, 0x0f4) << 26) +
++		(vsi_u32(vsi, 0x100) << 19) +
++		(vsi_u32(vsi, 0x104) << 18) +
++		(vsi_u32(vsi, 0x108) << 17);
++	h264_write_reg(inst, 0x00c, reg0c);
++
++	h264_write_reg(inst, 0x024,
++		       (vsi_u32(vsi, 0x170) << 16) + mb_w + (mb_h << 8));
++
++	if (fmt == 3) {
++		if (fourcc == 3)
++			c_mb_w = buf_mb_w;
++		else if (fourcc == 5)
++			c_mb_w = (((vsi_u32(vsi, 0x0a8) >> 1) + 15) >> 3) & ~1U;
++		else if (fourcc == 10)
++			c_mb_w = vsi_u32(vsi, 0x0a8) >> 4;
++		else
++			c_mb_w = 0;
++	} else if (!(fmt & ~4U)) {
++		c_mb_w = buf_mb_w;
++	} else {
++		return -EINVAL;
++	}
++
++	h264_write_reg(inst, 0x028,
++		       (fmt << 29) + (vsi_u32(vsi, 0x168) << 5) +
++		       vsi_u32(vsi, 0x16c) + (c_mb_w << 21) + (buf_mb_w << 11));
++
++	h264_write_reg(inst, 0x030,
++		       (vsi_u32(vsi, 0x15c) << 17) +
++		       (vsi_u32(vsi, 0x150) << 22) +
++		       (vsi_u32(vsi, 0x15c) << 13) +
++		       (prof_idx << 29));
++
++	if (rc_frame == 1) {
++		reg48 = vsi_u32(vsi, 0x124);
++		if (fps == 120)
++			reg48 >>= 2;
++		reg48 += (1U << 18);
++		h264_write_reg(inst, 0x048, reg48);
++
++		r2 = (fps == 120) ? 30 : fps;
++		r1 = vsi_u32(vsi, 0x12c);
++		r4 = vsi_u32(vsi, 0x130);
++	} else {
++		h264_write_reg(inst, 0x048, 0);
++		if (fps == 30) {
++			r1 = 30;
++			r4 = 30;
++			r2 = 0;
++		} else {
++			r1 = 0;
++			r4 = 0;
++			r2 = fps;
++		}
++	}
++
++	reg4c = (vsi_u32(vsi, 0x140) << 27) +
++		(vsi_u32(vsi, 0x148) << 31) +
++		(vsi_u32(vsi, 0x134) << 26) +
++		(vsi_u32(vsi, 0x138) << 25) +
++		(vsi_u32(vsi, 0x13c) << 24) +
++		r1 + (r2 << 16) + (r4 << 8);
++	h264_write_reg(inst, 0x04c, reg4c);
++
++	if (rc_frame == 1)
++		h264_write_reg(inst, 0x050,
++			       vsi_u32(vsi, 0x164) + (vsi_u32(vsi, 0x160) << 8));
++
++	h264_write_reg(inst, 0x12c,
++		       (vsi_u8(vsi, 0x199) & 0x4) ? 0x1f4 : 0x0fff0fffU);
++
++	if (vsi_u8(vsi, 0x199) & 0x8) {
++		u32 a = (mb_w * 0x40fU + 0x3ffU) >> 10;
++		u32 b = (mb_w * 0x815U + 0x3ffU) >> 10;
++
++		h264_write_reg(inst, 0x164, 0x11);
++		h264_write_reg(inst, 0x168, ((a + b) << 16) + b);
++	}
++
++	return 0;
++}
++
++static void mt6771_h264_hal_ctrl(struct venc_h264_inst *inst, const u32 *vsi,
++				 enum venc_h264_bs_mode bs_mode)
++{
++	u8 f99 = vsi_u8(vsi, 0x199);
++	u32 r5 = (f99 & 0x4) ? 0x1ff : 0;
++	u32 r6 = (f99 >> 2) & 1;
++	u32 rc_frame = vsi_u32(vsi, 0x120);
++	u32 r0 = 0, r1 = 0, r2 = 0, r4 = 0;
++	u32 val;
++
++	if (bs_mode == H264_BS_MODE_FRAME && rc_frame == 1) {
++		r1 = 1;
++		if (vsi_u32(vsi, 0x178) != 0)
++			r4 = 1;
++		else
++			r0 = 1;
++	} else if (bs_mode == H264_BS_MODE_SPS) {
++		r2 = vsi_u8(vsi, 0x198);
++	}
++
++	val = (rc_frame << 4) + 0x02000000U + (r6 << 15) + (r5 << 5) +
++	      (0x0c000000U * r1) + (r1 << 24) + (r4 << 23) + (r0 << 22) +
++	      (r1 << 21) + (r2 << 19);
++	h264_write_reg(inst, 0x000, val);
++}
++
++/*
++ * On MT6771 with stock ATF/DEVAPC, SCP domain 3 is blocked from writing VENC
++ * MMIO (0x17020000) directly, while AP MCU domain 0 has full register access.
++ * SCP still computes VSI parameters, rate control, and work_bufs in shared SRAM;
++ * mirror SCP's H.264 register sequence directly from AP when needed.
++ */
++static void mt6771_h264_ap_trigger(struct venc_h264_inst *inst,
++				   enum venc_h264_bs_mode bs_mode,
++				   struct venc_frm_buf *frm_buf,
++				   struct mtk_vcodec_mem *bs_buf)
++{
++	u32 vsi[0x1a0 / 4];
++	u32 off, frm_type, frm_count, skip_cnt, gop;
++	u32 r0 = 0, r1 = 0, r3 = 0, r6 = 0, r12 = 0;
++	bool odd;
++
++	if (!of_machine_is_compatible("mediatek,mt6771") || !inst->vsi)
++		return;
++
++	memcpy_fromio(vsi, (const void __iomem *)inst->vsi, sizeof(vsi));
++
++	mt6771_h264_hal_reset(inst);
++	if (mt6771_h264_hal_cfg(inst, vsi))
++		return;
++
++	if (bs_mode == H264_BS_MODE_SPS) {
++		h264_write_reg(inst, 0x180, 0x80000001U);
++		for (off = 0x184; off <= 0x1a0; off += 4)
++			h264_write_reg(inst, off, 0);
++		h264_write_reg(inst, 0x1a4, 0x40084022U);
++		h264_write_reg(inst, 0x068, (u32)bs_buf->size >> 7);
++		h264_write_reg(inst, 0x064, (u32)bs_buf->dma_addr >> 4);
++		mt6771_h264_hal_ctrl(inst, vsi, H264_BS_MODE_SPS);
++		h264_write_reg(inst, 0x0a4, 0x1f);
++		h264_write_reg(inst, 0x0ec, 1);
++		h264_write_reg(inst, 0x058, 1);
++		return;
++	}
++
++	if (bs_mode == H264_BS_MODE_PPS) {
++		h264_write_reg(inst, 0x068, (u32)bs_buf->size >> 7);
++		h264_write_reg(inst, 0x064, (u32)bs_buf->dma_addr >> 4);
++		mt6771_h264_hal_ctrl(inst, vsi, H264_BS_MODE_PPS);
++		h264_write_reg(inst, 0x0a4, 0x1f);
++		h264_write_reg(inst, 0x0ec, 1);
++		h264_write_reg(inst, 0x058, 2);
++		return;
++	}
++
++	frm_type = vsi_u32(vsi, 0x184);
++	frm_count = vsi_u32(vsi, 0x178);
++	skip_cnt = vsi_u32(vsi, 0x17c);
++	gop = vsi_u32(vsi, 0x154);
++
++	if (frm_type == 0) {
++		r12 = vsi_u32(vsi, 0x180);
++		r0 = 1;
++		r3 = 6;
++		r6 = 2;
++		r1 = 0;
++	} else if (frm_type == 1) {
++		r3 = 6;
++		r6 = 2;
++		r1 = 0;
++	} else {
++		u32 p_base = vsi_u32(vsi, 0x0bc);
++		u32 intra = vsi_u32(vsi, 0x154);
++
++		r3 = 0;
++		r6 = 0;
++		if (p_base && (frm_count % p_base) == 1)
++			r1 = 0;
++		else if (p_base == 0 && frm_count == 1)
++			r1 = 0;
++		else if (intra)
++			r1 = ((frm_count % intra) != 1);
++		else
++			r1 = 1;
++	}
++
++	h264_write_reg(inst, 0x010,
++		       0x108400U + r6 + (r3 << 11) + (r1 << 8) +
++		       (r12 << 3) + (r0 << 2));
++	h264_write_reg(inst, 0x014, frm_count);
++	h264_write_reg(inst, 0x018, frm_count);
++	h264_write_reg(inst, 0x01c, gop ? (frm_count / gop) * gop : 0);
++	if (vsi_u8(vsi, 0x199) & 0x2)
++		h264_write_reg(inst, 0x020, vsi_u32(vsi, 0x174));
++
++	h264_write_reg(inst, 0x124, 0);
++	h264_write_reg(inst, 0x128, vsi_u32(vsi, 0x144) << 16);
++
++	h264_write_reg(inst, 0x068, (u32)bs_buf->size >> 7);
++	h264_write_reg(inst, 0x064, (u32)bs_buf->dma_addr >> 4);
++	h264_write_reg(inst, 0x06c, (u32)frm_buf->fb_addr[0].dma_addr >> 4);
++
++	switch (vsi_u32(vsi, 0x000)) {
++	case 3:
++		h264_write_reg(inst, 0x070,
++			       (u32)frm_buf->fb_addr[1].dma_addr >> 4);
++		h264_write_reg(inst, 0x094,
++			       (u32)frm_buf->fb_addr[2].dma_addr >> 4);
++		break;
++	case 5:
++		h264_write_reg(inst, 0x070,
++			       (u32)frm_buf->fb_addr[2].dma_addr >> 4);
++		h264_write_reg(inst, 0x094,
++			       (u32)frm_buf->fb_addr[1].dma_addr >> 4);
++		break;
++	default:
++		h264_write_reg(inst, 0x070,
++			       (u32)frm_buf->fb_addr[1].dma_addr >> 4);
++		break;
++	}
++
++	odd = ((frm_count - skip_cnt) & 1) != 0;
++	if (!odd) {
++		h264_write_reg(inst, 0x074, vsi_u32(vsi, 0x060) >> 4);
++		h264_write_reg(inst, 0x078, vsi_u32(vsi, 0x06c) >> 4);
++		h264_write_reg(inst, 0x07c, vsi_u32(vsi, 0x048) >> 4);
++		h264_write_reg(inst, 0x080, vsi_u32(vsi, 0x054) >> 4);
++		h264_write_reg(inst, 0x084, vsi_u32(vsi, 0x078) >> 4);
++		h264_write_reg(inst, 0x088, vsi_u32(vsi, 0x084) >> 4);
++	} else {
++		h264_write_reg(inst, 0x074, vsi_u32(vsi, 0x048) >> 4);
++		h264_write_reg(inst, 0x078, vsi_u32(vsi, 0x054) >> 4);
++		h264_write_reg(inst, 0x07c, vsi_u32(vsi, 0x060) >> 4);
++		h264_write_reg(inst, 0x080, vsi_u32(vsi, 0x06c) >> 4);
++		h264_write_reg(inst, 0x084, vsi_u32(vsi, 0x084) >> 4);
++		h264_write_reg(inst, 0x088, vsi_u32(vsi, 0x078) >> 4);
++	}
++
++	if (vsi_u32(vsi, 0x120) == 1) {
++		h264_write_reg(inst, 0x08c, vsi_u32(vsi, 0x03c) >> 4);
++		h264_write_reg(inst, 0x090, vsi_u32(vsi, 0x030) >> 4);
++	}
++
++	h264_write_reg(inst, 0x0a4, 0x1f);
++	mt6771_h264_hal_ctrl(inst, vsi, H264_BS_MODE_FRAME);
++	h264_write_reg(inst, 0x0ec, 1);
++	h264_write_reg(inst, 0x058, 4);
++}
++
+ static unsigned int h264_get_profile(struct venc_h264_inst *inst,
+ 				     unsigned int profile)
+ {
+@@ -446,6 +771,7 @@
+ 	if (ret)
+ 		return ret;
+ 
++	mt6771_h264_ap_trigger(inst, H264_BS_MODE_SPS, NULL, bs_buf);
+ 	irq_status = h264_enc_wait_venc_done(inst);
+ 	if (irq_status != MTK_VENC_IRQ_STATUS_SPS) {
+ 		mtk_venc_err(inst->ctx, "expect irq status %d", MTK_VENC_IRQ_STATUS_SPS);
+@@ -469,6 +795,7 @@
+ 	if (ret)
+ 		return ret;
+ 
++	mt6771_h264_ap_trigger(inst, H264_BS_MODE_PPS, NULL, bs_buf);
+ 	irq_status = h264_enc_wait_venc_done(inst);
+ 	if (irq_status != MTK_VENC_IRQ_STATUS_PPS) {
+ 		mtk_venc_err(inst->ctx, "expect irq status %d", MTK_VENC_IRQ_STATUS_PPS);
+@@ -551,6 +878,7 @@
+ 		return 0;
+ 	}
+ 
++	mt6771_h264_ap_trigger(inst, H264_BS_MODE_FRAME, frm_buf, bs_buf);
+ 	irq_status = h264_enc_wait_venc_done(inst);
+ 	if (irq_status != MTK_VENC_IRQ_STATUS_FRM) {
+ 		mtk_venc_err(ctx, "irq_status=%d failed", irq_status);
