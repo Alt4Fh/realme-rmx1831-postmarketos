@@ -40,7 +40,8 @@ jobs:
 
       - name: Configure pmbootstrap
         run: |
-          mkdir -p "$HOME/.config" "$RUNNER_TEMP/pmbootstrap_work"
+          mkdir -p "$HOME/.config"
+          rm -rf "$RUNNER_TEMP/pmbootstrap_work"
           cat <<EOF > "$HOME/.config/pmbootstrap_v3.cfg"
           [pmbootstrap]
           aports = $RUNNER_TEMP/pmaports
