@@ -72,8 +72,8 @@ jobs:
           ssh_keys = False
           sudo_timer = True
           timezone = UTC
-          ui = none
-          ui_extras = False
+          ui = plasma-mobile
+          ui_extras = True
           user = user
           work = $RUNNER_TEMP/pmbootstrap_work
           EOF

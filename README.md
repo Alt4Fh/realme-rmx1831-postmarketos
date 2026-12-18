@@ -1,20 +1,20 @@
 # Realme U1 (realme-rmx1831) — Mainline Linux & postmarketOS Port
 
-postmarketOS device, firmware, and mainline Linux (`7.3-rc3`, `linux-postmarketos-mediatek-mt6771` `r38`) port packages for the **Realme U1 (`RMX1831`, MediaTek MT6771 Helio P70 + MT6358 PMIC)**.
+postmarketOS device, firmware, and mainline Linux (`7.3-rc3`, `linux-postmarketos-mediatek-mt6771` `r63`) port packages for the **Realme U1 (`RMX1831`, MediaTek MT6771 Helio P70 + MT6358 PMIC)**.
 
 ## Contents
 
 Structured to overlay directly onto a `pmaports` tree:
 
-- `device/testing/device-realme-rmx1831/` — Device package (`deviceinfo`, `kernel-cmdline.conf`, `mtk-wifi.initd`, `wmt_loader.c`, ALSA UCM2 profile `mt6771_mt6358_tfa9890` + `HiFi.conf`, and audio udev rule)
+- `device/testing/device-realme-rmx1831/` — Device package (`deviceinfo`, `kernel-cmdline.conf`, `mtk-wifi.initd`, `wmt_loader.c`, `otgpower` + udev rule, ALSA UCM2 profile `mt6771_mt6358_tfa9890` + `HiFi.conf`, and audio udev rule)
 - `device/testing/firmware-realme-rmx1831/` — Wi-Fi / BT CONSYS & Himax HX83112A touchscreen firmware bundle
-- `device/testing/linux-postmarketos-mediatek-mt6771/` — Mainline `7.3_rc3-r38` kernel `APKBUILD`, `config-postmarketos-mediatek-mt6771.aarch64`, `mtk-consys-7.3.tar.gz`, and patch series (`0001`–`0018`)
+- `device/testing/linux-postmarketos-mediatek-mt6771/` — Mainline `7.3_rc3-r63` kernel `APKBUILD`, `config-postmarketos-mediatek-mt6771.aarch64`, `mtk-consys-7.3.tar.gz`, and patch series (`0001`–`0024`)
 
 ## Hardware Support Status (Mainline 7.3-rc3)
 
 Verified on `realme-rmx1831`:
 
-- **Display & GPU:** DSI panel (`HX83112A` / `LM3697` backlight) + `Panfrost` Mali-G72 GPU + `Catacomb` Wayland compositor + M4U IOMMU (`10205000.iommu`)
+- **Display & GPU:** DSI panel (`HX83112A` / `LM3697` backlight) + `Panfrost` Mali-G72 GPU + **KDE Plasma Mobile** (Wayland) + M4U IOMMU (`10205000.iommu`)
 - **Touchscreen:** Himax `HX83112A` SPI (`noflash` / runtime firmware loading via `0001` + `0012`)
 - **Power / Reboot / Keys:** Watchdog reboot (`0006`), MT6358 poweroff (`0007`), `LPRST` long-press power reboot & PMIC keys (`0011`), USB RNDIS peripheral (`0004`)
 - **Battery:** MT6358 AUXADC fuel-gauge capacity reporting (`0016`)
