@@ -1,14 +1,110 @@
 From: Altaf <altaf@postmarketos.org>
-Subject: [PATCH] usb: mtu3: set USB2 PHY mode on OTG role transitions
+Subject: [PATCH] usb: mtu3: set USB2 PHY mode and allow disabling OTG VBUS output
 
 MT6771 relies on software IDDIG override inside the USB2 PHY
 (U3P_U2PHYDTM1) alongside IPPC force mode. Update ssusb_mode_sw_work()
 to call phy_set_mode() with PHY_MODE_USB_HOST or PHY_MODE_USB_DEVICE
 when switching OTG roles.
 
---- a/drivers/usb/mtu3/mtu3_dr.c	2026-09-14 03:08:02.000000000 +0530
-+++ b/drivers/usb/mtu3/mtu3_dr.c	2026-12-16 17:01:12.574829684 +0530
-@@ -153,6 +153,8 @@
+Also track OTG VBUS enable state cleanly, support defaulting OTG VBUS
+output off via the `mediatek,otg-vbus-default-off` DT property, and expose
+the `otg_vbus` sysfs attribute on the mtu3 platform device so userspace
+can toggle VBUS boost output at runtime.
+
+--- a/drivers/usb/mtu3/mtu3.h
++++ b/drivers/usb/mtu3/mtu3.h
+@@ -16,6 +16,7 @@
+ #include <linux/extcon.h>
+ #include <linux/interrupt.h>
+ #include <linux/list.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/phy/phy.h>
+ #include <linux/regulator/consumer.h>
+@@ -219,12 +220,15 @@ struct otg_switch_mtk {
+ 	struct extcon_dev *edev;
+ 	struct notifier_block id_nb;
+ 	struct work_struct dr_work;
++	struct mutex dr_lock;
+ 	enum usb_role desired_role;
+ 	enum usb_role default_role;
+ 	struct usb_role_switch *role_sw;
+ 	bool role_sw_used;
+ 	bool is_u3_drd;
+ 	bool manual_drd_enabled;
++	bool vbus_allowed;
++	bool vbus_enabled;
+ };
+ 
+ /**
+--- a/drivers/usb/mtu3/mtu3_dr.c
++++ b/drivers/usb/mtu3/mtu3_dr.c
+@@ -104,25 +104,31 @@ int ssusb_set_vbus(struct otg_switch_mtk
+ {
+ 	struct ssusb_mtk *ssusb = otg_sx_to_ssusb(otg_sx);
+ 	struct regulator *vbus = otg_sx->vbus;
+-	int ret;
++	bool want_on;
++	int ret = 0;
+ 
+ 	/* vbus is optional */
+ 	if (!vbus)
+ 		return 0;
+ 
+-	dev_dbg(ssusb->dev, "%s: turn %s\n", __func__, str_on_off(is_on));
++	want_on = is_on && otg_sx->vbus_allowed;
++
++	dev_dbg(ssusb->dev, "%s: turn %s (req=%d allowed=%d cur=%d)\n",
++		__func__, str_on_off(want_on), is_on,
++		otg_sx->vbus_allowed, otg_sx->vbus_enabled);
+ 
+-	if (is_on) {
++	if (want_on && !otg_sx->vbus_enabled) {
+ 		ret = regulator_enable(vbus);
+-		if (ret) {
++		if (ret)
+ 			dev_err(ssusb->dev, "vbus regulator enable failed\n");
+-			return ret;
+-		}
+-	} else {
++		else
++			otg_sx->vbus_enabled = true;
++	} else if (!want_on && otg_sx->vbus_enabled) {
+ 		regulator_disable(vbus);
++		otg_sx->vbus_enabled = false;
+ 	}
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static void ssusb_mode_sw_work(struct work_struct *work)
+@@ -131,9 +137,11 @@ static void ssusb_mode_sw_work(struct wo
+ 		container_of(work, struct otg_switch_mtk, dr_work);
+ 	struct ssusb_mtk *ssusb = otg_sx_to_ssusb(otg_sx);
+ 	struct mtu3 *mtu = ssusb->u3d;
+-	enum usb_role desired_role = otg_sx->desired_role;
++	enum usb_role desired_role;
+ 	enum usb_role current_role;
+ 
++	mutex_lock(&otg_sx->dr_lock);
++	desired_role = otg_sx->desired_role;
+ 	current_role = ssusb->is_host ? USB_ROLE_HOST : USB_ROLE_DEVICE;
+ 
+ 	if (desired_role == USB_ROLE_NONE) {
+@@ -143,8 +151,10 @@ static void ssusb_mode_sw_work(struct wo
+ 			desired_role = USB_ROLE_DEVICE;
+ 	}
+ 
+-	if (current_role == desired_role)
++	if (current_role == desired_role) {
++		mutex_unlock(&otg_sx->dr_lock);
+ 		return;
++	}
+ 
+ 	dev_dbg(ssusb->dev, "set role : %s\n", usb_role_string(desired_role));
+ 	mtu3_dbg_trace(ssusb->dev, "set role : %s", usb_role_string(desired_role));
+@@ -153,13 +163,17 @@ static void ssusb_mode_sw_work(struct wo
  	switch (desired_role) {
  	case USB_ROLE_HOST:
  		ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_HOST);
@@ -16,8 +112,9 @@ when switching OTG roles.
 +			phy_set_mode(ssusb->phys[0], PHY_MODE_USB_HOST);
  		mtu3_stop(mtu);
  		switch_port_to_host(ssusb);
- 		ssusb_set_vbus(otg_sx, 1);
-@@ -160,6 +162,8 @@
+-		ssusb_set_vbus(otg_sx, 1);
+ 		ssusb->is_host = true;
++		ssusb_set_vbus(otg_sx, 1);
  		break;
  	case USB_ROLE_DEVICE:
  		ssusb_set_force_mode(ssusb, MTU3_DR_FORCE_DEVICE);
@@ -26,3 +123,85 @@ when switching OTG roles.
  		ssusb->is_host = false;
  		ssusb_set_vbus(otg_sx, 0);
  		switch_port_to_device(ssusb);
+@@ -170,6 +184,7 @@ static void ssusb_mode_sw_work(struct wo
+ 		dev_err(ssusb->dev, "invalid role\n");
+ 	}
+ 	pm_runtime_put(ssusb->dev);
++	mutex_unlock(&otg_sx->dr_lock);
+ }
+ 
+ static void ssusb_set_mode(struct otg_switch_mtk *otg_sx, enum usb_role role)
+@@ -305,13 +320,51 @@ static int ssusb_role_sw_register(struct
+ 	return 0;
+ }
+ 
++static ssize_t otg_vbus_show(struct device *dev,
++			     struct device_attribute *attr, char *buf)
++{
++	struct ssusb_mtk *ssusb = dev_to_ssusb(dev);
++
++	return sysfs_emit(buf, "%d\n", ssusb->otg_switch.vbus_allowed ? 1 : 0);
++}
++
++static ssize_t otg_vbus_store(struct device *dev,
++			      struct device_attribute *attr,
++			      const char *buf, size_t count)
++{
++	struct ssusb_mtk *ssusb = dev_to_ssusb(dev);
++	struct otg_switch_mtk *otg_sx = &ssusb->otg_switch;
++	bool enable;
++	int ret;
++
++	ret = kstrtobool(buf, &enable);
++	if (ret)
++		return ret;
++
++	mutex_lock(&otg_sx->dr_lock);
++	otg_sx->vbus_allowed = enable;
++	ret = ssusb_set_vbus(otg_sx, ssusb->is_host);
++	mutex_unlock(&otg_sx->dr_lock);
++
++	return ret ? ret : count;
++}
++static DEVICE_ATTR_RW(otg_vbus);
++
+ int ssusb_otg_switch_init(struct ssusb_mtk *ssusb)
+ {
+ 	struct otg_switch_mtk *otg_sx = &ssusb->otg_switch;
+ 	int ret = 0;
+ 
++	mutex_init(&otg_sx->dr_lock);
++	otg_sx->vbus_allowed =
++		!of_property_read_bool(ssusb->dev->of_node,
++				       "mediatek,otg-vbus-default-off");
+ 	INIT_WORK(&otg_sx->dr_work, ssusb_mode_sw_work);
+ 
++	ret = device_create_file(ssusb->dev, &dev_attr_otg_vbus);
++	if (ret)
++		dev_warn(ssusb->dev, "failed to create otg_vbus sysfs file: %d\n", ret);
++
+ 	if (otg_sx->manual_drd_enabled)
+ 		ssusb_dr_debugfs_init(ssusb);
+ 	else if (otg_sx->role_sw_used)
+@@ -319,6 +372,9 @@ int ssusb_otg_switch_init(struct ssusb_m
+ 	else
+ 		ret = ssusb_extcon_register(otg_sx);
+ 
++	if (ret)
++		device_remove_file(ssusb->dev, &dev_attr_otg_vbus);
++
+ 	return ret;
+ }
+ 
+@@ -326,6 +382,11 @@ void ssusb_otg_switch_exit(struct ssusb_
+ {
+ 	struct otg_switch_mtk *otg_sx = &ssusb->otg_switch;
+ 
++	device_remove_file(ssusb->dev, &dev_attr_otg_vbus);
+ 	cancel_work_sync(&otg_sx->dr_work);
+ 	usb_role_switch_unregister(otg_sx->role_sw);
++	if (otg_sx->vbus_enabled && otg_sx->vbus) {
++		regulator_disable(otg_sx->vbus);
++		otg_sx->vbus_enabled = false;
++	}
+ }

@@ -1,0 +1,1 @@
+ACTION=="add", SUBSYSTEM=="platform", KERNEL=="11201000.usb", RUN+="/bin/chgrp plugdev /sys%p/otg_vbus", RUN+="/bin/chmod 0664 /sys%p/otg_vbus"

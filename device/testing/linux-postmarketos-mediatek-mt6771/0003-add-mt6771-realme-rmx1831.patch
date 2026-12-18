@@ -237,7 +237,7 @@ new file mode 100644
 index 0000000..9009b58
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
-@@ -0,0 +1,931 @@
+@@ -0,0 +1,932 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Device Tree Source for Realme U1 (RMX1831)
@@ -395,8 +395,8 @@ index 0000000..9009b58
 +	backlight: backlight {
 +		compatible = "led-backlight";
 +		leds = <&backlight_led>;
-+		brightness-levels = <0 32 64 128 256 512 1024 1536 2047>;
-+		default-brightness-level = <6>;
++		brightness-levels = <0 650 909 1028 1122 1203 1276 1342 1403 1461 1517 1570 1622 1672 1721 1769 1816 1863 1909 1955 2001 2047>;
++		default-brightness-level = <16>;
 +	};
 +
 +	vibrator: vibrator {
@@ -1144,6 +1144,7 @@ index 0000000..9009b58
 +	role-switch-default-mode = "peripheral";
 +	vusb33-supply = <&mt6358_vusb_reg>;
 +	vbus-supply = <&usb_otg_vbus>;
++	mediatek,otg-vbus-default-off;
 +	mediatek,u3p-dis-msk = <0x1>;
 +	status = "okay";
 +

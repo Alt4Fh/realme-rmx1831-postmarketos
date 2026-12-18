@@ -1,0 +1,73 @@
+#!/bin/sh
+set -eu
+
+SYSFS="/sys/bus/platform/devices/11201000.usb/otg_vbus"
+ROLE="/sys/class/usb_role/11201000.usb-role-switch/role"
+CHG="/sys/class/power_supply/bq25890-charger-0/status"
+
+if [ ! -e "$SYSFS" ]; then
+	echo "Error: $SYSFS not found (updated kernel not booted)" >&2
+	exit 1
+fi
+
+show_status() {
+	allowed=$(cat "$SYSFS")
+	role=$(cat "$ROLE" 2>/dev/null || echo "unknown")
+	vbus="disabled"
+	for f in /sys/class/regulator/regulator.*/name; do
+		if [ "$(cat "$f" 2>/dev/null || true)" = "usb-otg-vbus" ]; then
+			vbus=$(cat "${f%/name}/state" 2>/dev/null || echo "unknown")
+			break
+		fi
+	done
+	chg=$(cat "$CHG" 2>/dev/null || echo "unknown")
+	if [ "$allowed" = "1" ]; then
+		mode="enabled"
+	else
+		mode="disabled"
+	fi
+	echo "otg_vbus_mode: $mode"
+	echo "vbus_output:   $vbus"
+	echo "usb_role:      $role"
+	echo "charger:       $chg"
+}
+
+case "${1:-status}" in
+	on|1|enable|enabled)
+		if [ ! -w "$SYSFS" ]; then
+			exec sudo "$0" "$1"
+		fi
+		printf '1\n' > "$SYSFS"
+		show_status
+		;;
+	off|0|disable|disabled)
+		if [ ! -w "$SYSFS" ]; then
+			exec sudo "$0" "$1"
+		fi
+		printf '0\n' > "$SYSFS"
+		show_status
+		;;
+	toggle)
+		if [ "$(cat "$SYSFS")" = "1" ]; then
+			exec "$0" off
+		else
+			exec "$0" on
+		fi
+		;;
+	status)
+		show_status
+		;;
+	-h|--help|help)
+		cat <<'EOF'
+Usage: otgpower [on|off|toggle|status]
+  on      Allow 5V VBUS power output in OTG host mode
+  off     Disable 5V VBUS power output even in OTG host mode (default)
+  toggle  Toggle OTG VBUS output mode
+  status  Show OTG VBUS and charger state
+EOF
+		;;
+	*)
+		echo "Usage: otgpower [on|off|toggle|status]" >&2
+		exit 2
+		;;
+esac
