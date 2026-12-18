@@ -1,0 +1,146 @@
+From: Altaf <altaf@postmarketos.org>
+Subject: [PATCH] ASoC: mediatek: mt8183: add CONNSYS FM I2S input and ASRC routing
+
+Configure AFE_CONNSYS_I2S_CON and its 2-channel ASRC (32 kHz -> 48 kHz)
+to expose CONNSYS_I2S (I34/I35) to UL2 capture, I2S3 speaker output, and
+ADDA_DL headphone output.
+
+--- a/sound/soc/mediatek/mt8183/mt8183-afe-pcm.c
++++ b/sound/soc/mediatek/mt8183/mt8183-afe-pcm.c
+@@ -316,6 +316,8 @@
+ 				    I_DL3_CH1, 1, 0),
+ 	SOC_DAPM_SINGLE_AUTODISABLE("I2S2_CH1", AFE_CONN5,
+ 				    I_I2S2_CH1, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("CONNSYS_I2S_CH1", AFE_CONN5_1,
++				    2, 1, 0),
+ };
+ 
+ static const struct snd_kcontrol_new memif_ul2_ch2_mix[] = {
+@@ -329,6 +331,8 @@
+ 				    I_DL3_CH2, 1, 0),
+ 	SOC_DAPM_SINGLE_AUTODISABLE("I2S2_CH2", AFE_CONN6,
+ 				    I_I2S2_CH2, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("CONNSYS_I2S_CH2", AFE_CONN6_1,
++				    3, 1, 0),
+ };
+ 
+ static const struct snd_kcontrol_new memif_ul3_ch1_mix[] = {
+@@ -362,7 +366,48 @@
+ 				    I_ADDA_UL_CH2, 1, 0),
+ };
+ 
++static int mt8183_connsys_i2s_event(struct snd_soc_dapm_widget *w,
++				    struct snd_kcontrol *kcontrol,
++				    int event)
++{
++	struct snd_soc_component *cmpnt = snd_soc_dapm_to_component(w->dapm);
++	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(cmpnt);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		regmap_update_bits(afe->regmap, AFE_CONNSYS_I2S_CON, 0xfffffffe,
++				   (0xa << 8) | BIT(3) | BIT(2));
++		regmap_write(afe->regmap, AFE_ASRC_2CH_CON3, 0x001e0000);
++		regmap_write(afe->regmap, AFE_ASRC_2CH_CON4, 0x00140000);
++		regmap_write(afe->regmap, AFE_ASRC_2CH_CON5, 0x00ff5987);
++		regmap_write(afe->regmap, AFE_ASRC_2CH_CON6, 0x00007ef4);
++		regmap_write(afe->regmap, AFE_ASRC_2CH_CON5, 0x00ff5986);
++		regmap_write(afe->regmap, AFE_ASRC_2CH_CON5, 0x00ff5987);
++		regmap_update_bits(afe->regmap, AFE_ASRC_2CH_CON2, BIT(16), 0);
++		regmap_write(afe->regmap, AFE_ASRC_2CH_CON9, 0x00036000);
++		regmap_write(afe->regmap, AFE_ASRC_2CH_CON10, 0x0002fc00);
++		regmap_update_bits(afe->regmap, AFE_ASRC_2CH_CON0,
++				   BIT(6) | BIT(0), BIT(6) | BIT(0));
++		regmap_update_bits(afe->regmap, AFE_CONNSYS_I2S_CON,
++				   BIT(0), BIT(0));
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		regmap_update_bits(afe->regmap, AFE_CONNSYS_I2S_CON, BIT(0), 0);
++		regmap_update_bits(afe->regmap, AFE_ASRC_2CH_CON0,
++				   BIT(6) | BIT(0), 0);
++		break;
++	default:
++		break;
++	}
++
++	return 0;
++}
++
+ static const struct snd_soc_dapm_widget mt8183_memif_widgets[] = {
++	SND_SOC_DAPM_INPUT("CONNSYS_I2S"),
++	SND_SOC_DAPM_SUPPLY("CONNSYS_I2S_EN", SND_SOC_NOPM, 0, 0,
++			    mt8183_connsys_i2s_event,
++			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+ 	/* memif */
+ 	SND_SOC_DAPM_MIXER("UL1_CH1", SND_SOC_NOPM, 0, 0,
+ 			   memif_ul1_ch1_mix, ARRAY_SIZE(memif_ul1_ch1_mix)),
+@@ -402,8 +447,11 @@
+ 	{"UL2", NULL, "UL2_CH2"},
+ 	{"UL2_CH1", "ADDA_UL_CH1", "ADDA Capture"},
+ 	{"UL2_CH2", "ADDA_UL_CH2", "ADDA Capture"},
++	{"CONNSYS_I2S", NULL, "CONNSYS_I2S_EN"},
+ 	{"UL2_CH1", "I2S2_CH1", "I2S2"},
+ 	{"UL2_CH2", "I2S2_CH2", "I2S2"},
++	{"UL2_CH1", "CONNSYS_I2S_CH1", "CONNSYS_I2S"},
++	{"UL2_CH2", "CONNSYS_I2S_CH2", "CONNSYS_I2S"},
+ 
+ 	{"UL3", NULL, "UL3_CH1"},
+ 	{"UL3", NULL, "UL3_CH2"},
+--- a/sound/soc/mediatek/mt8183/mt8183-dai-i2s.c
++++ b/sound/soc/mediatek/mt8183/mt8183-dai-i2s.c
+@@ -186,6 +186,8 @@
+ 				    I_PCM_1_CAP_CH1, 1, 0),
+ 	SOC_DAPM_SINGLE_AUTODISABLE("PCM_2_CAP_CH1", AFE_CONN0,
+ 				    I_PCM_2_CAP_CH1, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("CONNSYS_I2S_CH1", AFE_CONN0_1,
++				    2, 1, 0),
+ };
+ 
+ static const struct snd_kcontrol_new mtk_i2s3_ch2_mix[] = {
+@@ -202,6 +204,8 @@
+ 				    I_PCM_1_CAP_CH2, 1, 0),
+ 	SOC_DAPM_SINGLE_AUTODISABLE("PCM_2_CAP_CH2", AFE_CONN1,
+ 				    I_PCM_2_CAP_CH2, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("CONNSYS_I2S_CH2", AFE_CONN1_1,
++				    3, 1, 0),
+ };
+ 
+ static const struct snd_kcontrol_new mtk_i2s1_ch1_mix[] = {
+@@ -630,6 +634,8 @@
+ 
+ 	{"I2S3_CH1", "DL3_CH1", "DL3"},
+ 	{"I2S3_CH2", "DL3_CH2", "DL3"},
++	{"I2S3_CH1", "CONNSYS_I2S_CH1", "CONNSYS_I2S"},
++	{"I2S3_CH2", "CONNSYS_I2S_CH2", "CONNSYS_I2S"},
+ 
+ 	{"I2S3", NULL, "I2S3_CH1"},
+ 	{"I2S3", NULL, "I2S3_CH2"},
+--- a/sound/soc/mediatek/mt8183/mt8183-dai-adda.c
++++ b/sound/soc/mediatek/mt8183/mt8183-dai-adda.c
+@@ -32,6 +32,8 @@
+ 				    I_PCM_1_CAP_CH1, 1, 0),
+ 	SOC_DAPM_SINGLE_AUTODISABLE("PCM_2_CAP_CH1", AFE_CONN3,
+ 				    I_PCM_2_CAP_CH1, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("CONNSYS_I2S_CH1", AFE_CONN3_1,
++				    2, 1, 0),
+ };
+ 
+ static const struct snd_kcontrol_new mtk_adda_dl_ch2_mix[] = {
+@@ -53,6 +55,8 @@
+ 				    I_PCM_1_CAP_CH2, 1, 0),
+ 	SOC_DAPM_SINGLE_AUTODISABLE("PCM_2_CAP_CH2", AFE_CONN4,
+ 				    I_PCM_2_CAP_CH2, 1, 0),
++	SOC_DAPM_SINGLE_AUTODISABLE("CONNSYS_I2S_CH2", AFE_CONN4_1,
++				    3, 1, 0),
+ };
+ 
+ static int mtk_adda_ul_event(struct snd_soc_dapm_widget *w,
+@@ -195,6 +199,8 @@
+ 	{"ADDA_DL_CH1", "DL3_CH1", "DL3"},
+ 	{"ADDA_DL_CH2", "DL3_CH1", "DL3"},
+ 	{"ADDA_DL_CH2", "DL3_CH2", "DL3"},
++	{"ADDA_DL_CH1", "CONNSYS_I2S_CH1", "CONNSYS_I2S"},
++	{"ADDA_DL_CH2", "CONNSYS_I2S_CH2", "CONNSYS_I2S"},
+ 
+ 	{"ADDA Playback", NULL, "ADDA_DL_CH1"},
+ 	{"ADDA Playback", NULL, "ADDA_DL_CH2"},

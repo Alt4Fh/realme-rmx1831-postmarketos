@@ -1,0 +1,11 @@
+[Panels][WhenOnTop]
+statusBarHeight=92
+statusBarLeftPadding=28
+statusBarRightPadding=28
+statusBarCenterSpacing=220
+
+[Panels][WhenOnLeft]
+statusBarLeftPadding=92
+
+[Panels][WhenOnRight]
+statusBarRightPadding=92

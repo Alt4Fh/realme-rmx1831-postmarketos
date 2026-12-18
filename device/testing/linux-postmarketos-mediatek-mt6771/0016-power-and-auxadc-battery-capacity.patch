@@ -36,10 +36,11 @@
  	scoped_guard(mutex, &adc_dev->lock) {
 --- a/drivers/power/supply/generic-adc-battery.c
 +++ b/drivers/power/supply/generic-adc-battery.c
-@@ -13,14 +13,18 @@
+@@ -13,14 +13,21 @@
  #include <linux/jiffies.h>
  #include <linux/errno.h>
  #include <linux/init.h>
++#include <linux/math64.h>
 +#include <linux/minmax.h>
  #include <linux/module.h>
  #include <linux/slab.h>
@@ -52,10 +53,12 @@
  #define JITTER_DEFAULT 10 /* hope 10ms is enough */
 +#define GAB_POLL_INTERVAL_MS 30000
 +#define GAB_AMBIENT_TEMP_C 25
++#define GAB_CHG_ESR_MOHM 330
++#define GAB_DISCHG_SAG_UV 95000
  
  enum gab_chan_type {
  	GAB_VOLTAGE = 0,
-@@ -47,6 +51,8 @@
+@@ -47,6 +54,8 @@
  	struct iio_channel *channel[GAB_MAX_CHAN_TYPE];
  	struct delayed_work bat_work;
  	int status;
@@ -64,13 +67,23 @@
  	struct gpio_desc *charge_finished;
  };
  
-@@ -98,15 +104,54 @@
+@@ -59,7 +68,7 @@
+ {
+ 	struct gab *adc_bat = to_generic_bat(psy);
+ 
+-	schedule_delayed_work(&adc_bat->bat_work, msecs_to_jiffies(0));
++	mod_delayed_work(system_wq, &adc_bat->bat_work, msecs_to_jiffies(50));
+ }
+ 
+ static const enum power_supply_property gab_props[] = {
+@@ -98,15 +107,72 @@
  	return ret;
  }
  
 +static int gab_compute_capacity(struct gab *adc_bat, int *cap)
 +{
-+	int volt_uv, ret;
++	union power_supply_propval sup_cur;
++	int volt_uv, i_chg_ua, ret;
 +
 +	if (!adc_bat->psy || !adc_bat->psy->battery_info ||
 +	    !adc_bat->psy->battery_info->ocv_table[0])
@@ -84,6 +97,23 @@
 +	ret = gab_read_channel(adc_bat, GAB_VOLTAGE, &volt_uv);
 +	if (ret < 0)
 +		return ret;
++
++	/*
++	 * Compensate terminal voltage for ESR drop/rise so plugging/unplugging
++	 * a charger does not jump reported capacity up and back down.
++	 */
++	if (adc_bat->status == POWER_SUPPLY_STATUS_CHARGING) {
++		ret = power_supply_get_property_from_supplier(adc_bat->psy,
++							      POWER_SUPPLY_PROP_CURRENT_NOW,
++							      &sup_cur);
++		i_chg_ua = (ret >= 0 && sup_cur.intval < 0) ? -sup_cur.intval : 0;
++		volt_uv -= (int)div_s64((s64)i_chg_ua * GAB_CHG_ESR_MOHM, 1000);
++	} else if (adc_bat->status == POWER_SUPPLY_STATUS_DISCHARGING &&
++		   volt_uv > 3400000) {
++		volt_uv += (int)min_t(s64, GAB_DISCHG_SAG_UV,
++				      div_s64((s64)(volt_uv - 3400000) * GAB_DISCHG_SAG_UV, 300000));
++	}
++	volt_uv = clamp(volt_uv, 3400000, 4370000);
 +
 +	ret = power_supply_batinfo_ocv2cap(adc_bat->psy->battery_info,
 +					   volt_uv, GAB_AMBIENT_TEMP_C);
@@ -119,7 +149,7 @@
  	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
  		return gab_read_channel(adc_bat, GAB_VOLTAGE, &val->intval);
  	case POWER_SUPPLY_PROP_CURRENT_NOW:
-@@ -124,21 +169,42 @@
+@@ -124,21 +190,50 @@
  {
  	struct gab *adc_bat;
  	struct delayed_work *delayed_work;
@@ -151,6 +181,14 @@
 +		changed = true;
 +
 +	if (gab_compute_capacity(adc_bat, &new_cap) == 0) {
++		if (adc_bat->capacity_valid) {
++			if (adc_bat->status == POWER_SUPPLY_STATUS_CHARGING &&
++			    new_cap < prev_cap && prev_cap - new_cap <= 3)
++				new_cap = prev_cap;
++			else if (adc_bat->status == POWER_SUPPLY_STATUS_DISCHARGING &&
++				 new_cap > prev_cap && new_cap - prev_cap <= 3)
++				new_cap = prev_cap;
++		}
 +		if (!adc_bat->capacity_valid || new_cap != prev_cap)
 +			changed = true;
 +		adc_bat->capacity = new_cap;
@@ -165,7 +203,7 @@
  }
  
  static irqreturn_t gab_charged(int irq, void *dev_id)
-@@ -183,7 +249,7 @@
+@@ -183,7 +278,7 @@
  	 */
  	properties = devm_kcalloc(&pdev->dev,
  				  ARRAY_SIZE(gab_props) +
@@ -174,7 +212,7 @@
  				  sizeof(*properties),
  				  GFP_KERNEL);
  	if (!properties)
-@@ -220,6 +286,12 @@
+@@ -220,6 +315,12 @@
  	if (!any)
  		return dev_err_probe(&pdev->dev, -ENODEV, "Failed to get any ADC channel\n");
  

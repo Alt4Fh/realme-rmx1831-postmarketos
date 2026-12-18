@@ -17,6 +17,8 @@ start() {
 	modprobe wlan_drv_gen3 && \
 	/usr/bin/wmt_loader --daemon --wifi && \
 	modprobe mtk_bt_hci 2>/dev/null || true
+	modprobe fmradio_drv 2>/dev/null || true
+	modprobe gps_drv 2>/dev/null || true
 	eend $?
 }
 

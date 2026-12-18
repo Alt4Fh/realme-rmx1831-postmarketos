@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=FM Radio
+Comment=Listen to local FM radio stations
+Exec=/usr/bin/fmradio-app
+Icon=fmradio
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Tuner;
+Keywords=FM;Radio;Tuner;
+X-Purism-FormFactor=Workstation;Mobile;

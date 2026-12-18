@@ -3,17 +3,21 @@ maintainer=""
 pkgname=device-realme-rmx1831
 pkgdesc="Realme U1"
 pkgver=1
-pkgrel=21
+pkgrel=26
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
 options="!check !archcheck"
 depends="
+	alsa-utils
 	firmware-realme-rmx1831
+	libadwaita
 	linux-firmware-mediatek
 	linux-postmarketos-mediatek-mt6771
 	mkbootimg
 	postmarketos-base
+	pulseaudio-utils
+	py3-gobject3
 	reboot-mode
 	wireless-regdb
 "
@@ -22,12 +26,18 @@ subpackages="$pkgname-openrc"
 source="
 	91-realme-rmx1831-audio.rules
 	92-realme-rmx1831-otg.rules
+	93-realme-rmx1831-consys.rules
 	HiFi.conf
 	deviceinfo
+	fmradio-app
+	fmradio.c
+	fmradio.desktop
+	fmradio.svg
 	kernel-cmdline.conf
 	mt6771_mt6358_tfa9890.conf
 	mtk-wifi.initd
 	otgpower
+	plasmamobilerc
 	wmt_loader.c
 "
 
@@ -35,16 +45,28 @@ build() {
 	devicepkg_build $startdir $pkgname
 	${CC:-gcc} $CFLAGS $LDFLAGS -O2 -Wall -Wextra \
 		"$srcdir"/wmt_loader.c -o "$srcdir"/wmt_loader
+	${CC:-gcc} $CFLAGS $LDFLAGS -O2 -Wall -Wextra \
+		"$srcdir"/fmradio.c -o "$srcdir"/fmradio
 }
 
 package() {
 	devicepkg_package $startdir $pkgname
 	install -Dm755 "$srcdir"/wmt_loader "$pkgdir"/usr/bin/wmt_loader
+	install -Dm755 "$srcdir"/fmradio "$pkgdir"/usr/bin/fmradio
+	install -Dm755 "$srcdir"/fmradio-app "$pkgdir"/usr/bin/fmradio-app
+	install -Dm644 "$srcdir"/fmradio.desktop \
+		"$pkgdir"/usr/share/applications/fmradio.desktop
+	install -Dm644 "$srcdir"/fmradio.svg \
+		"$pkgdir"/usr/share/icons/hicolor/scalable/apps/fmradio.svg
 	install -Dm755 "$srcdir"/otgpower "$pkgdir"/usr/bin/otgpower
+	install -Dm644 "$srcdir"/plasmamobilerc \
+		"$pkgdir"/etc/xdg/plasmamobilerc
 	install -Dm644 "$srcdir"/91-realme-rmx1831-audio.rules \
 		"$pkgdir"/etc/udev/rules.d/91-realme-rmx1831-audio.rules
 	install -Dm644 "$srcdir"/92-realme-rmx1831-otg.rules \
 		"$pkgdir"/etc/udev/rules.d/92-realme-rmx1831-otg.rules
+	install -Dm644 "$srcdir"/93-realme-rmx1831-consys.rules \
+		"$pkgdir"/etc/udev/rules.d/93-realme-rmx1831-consys.rules
 	install -Dm644 "$srcdir"/mt6771_mt6358_tfa9890.conf \
 		"$pkgdir"/usr/share/alsa/ucm2/MediaTek/mt6771/mt6771_mt6358_tfa9890/mt6771_mt6358_tfa9890.conf
 	install -Dm644 "$srcdir"/HiFi.conf \
@@ -67,11 +89,17 @@ openrc() {
 sha512sums="
 07781218d2eeae0e5fe8c39a67966a3e3f8231ab9f23122e5f9f720faf3e56df42ba0aa43827756da34e6d30fcb2dd8fa3fc2dfc3a3abe6682502bbb0b0f6888  91-realme-rmx1831-audio.rules
 9bf8ca4d724b0294759b6c15f341307eb3f454e2a876cbed7cb9ced5bc735c455d157fd76d5dee7ebbfc0166cd23b3fd48d0804ea3ccfa1eb15ccfe2f3c60cda  92-realme-rmx1831-otg.rules
+d50c9456a3532aff3cc6c757944807f310b8f30bc08375dd88bf40fc8891c5d3916a74b94ceb34dbe89d773ad1ebf12891dfa116a5fdd3542cab37587401b044  93-realme-rmx1831-consys.rules
 ce6a8779aff2aac6278a3e3e5cbc5e65d36c099f060781c49b57a1b927d8c60444e89c59004a8d0ef1fb9a6f9ce8bb52b2c35b02c03ef7875aa7a3117138f74d  HiFi.conf
 4c38c13429679a23e5a05eee72d73be25af0a40aa8f79a85f7df545d12bb702db050db20375fd7aa1cd012a255d247852005a869aeef3791ee5f946a14aabfaa  deviceinfo
+0a8b2ed0150fb82be222321522fc45a3f298eb34fe19811161df80703f218afff2baf20fe90e8b397fc7b2b79f9757ec48a77f9b27b4ede6c715caae28e8ab8d  fmradio-app
+613e9efcc165071f2f47946f577864a1a74c78fc955b341c05718c7ca7274ae346ad6fbe02c7ee93c16937d8275df595c5c1138fdb6a9fdf40cd4ea2f1464867  fmradio.c
+1533e0b9590ba05ed955962cad7d60fae395f1a6ce29082129dee0af25144b3827f75b379fcf8caf1200bc67b049e624be4d9e26ddef88872fc9c70854e4e4a2  fmradio.desktop
+4bb84483e60a0ba3791800953fe5860d6ded0eee86e2d863a224cb67ca4924a6c8c48fb1d920052155757fa231fa7c4dff28e7178dcd0d40ab3d007c816fad21  fmradio.svg
 8b9a1a3f2bbb1ba8e9edae4686e0341e4cd34dc5f389513a475927541fd04b440cf45ea904b7d2f28e0fb306a5277ff712db43405658b7c1ddfcfe80588d9b7e  kernel-cmdline.conf
 d779de1f6fb8d63c999a9231477acaec646dda24e2aa0915afb1f88588015bfa71ba716790d841e877bd1384da736d585d87b8332192d3a1e617363d53f61056  mt6771_mt6358_tfa9890.conf
-6a5e6251935891eda797db0e4aaca1f0db88c4f89bd54f9d45a1bfebe25ab885093d19f6b2c7bde6cd4262bdf9ab96d999203ca55d4ebccda5a9639c853d07f2  mtk-wifi.initd
+e476cfb106e271c3e8eb659b779636cb23ecb04da0d96362f3d79a9c8d195537ea19920345cbd1dbc5071ebb3551caade5e236fd0aefafeab10e34d841957005  mtk-wifi.initd
 f2f2ce72bde8c136efb050827d49b832e0624801eb27716ad958b68114b174c18599897cc500a77e9c5b5bcc47cf59a04402ca70206512d12cb9c4d3b79ea576  otgpower
+58a9aed14a96d447e00f47f8b206344fcfa918247b255510342771886b52291ce9449c72cd7ee373cc3a78a14489b71e3119fc549a2d2339e12dec84e9a81708  plasmamobilerc
 744b9043234a9d40c67dda81b286c5c0deb27b40f796ae5c7f3f5fb9e93ff6655c8a86fa41ea8c89539508e82f95721c4d07509a797a933276eb3023c0da31d7  wmt_loader.c
 "

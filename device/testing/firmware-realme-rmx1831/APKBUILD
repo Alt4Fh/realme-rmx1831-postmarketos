@@ -1,7 +1,7 @@
 # Maintainer: Altaf <altaf@postmarketos.org>
 pkgname=firmware-realme-rmx1831
 pkgver=1
-pkgrel=0
+pkgrel=1
 pkgdesc="Firmware for Realme U1 (RMX1831)"
 url="https://postmarketos.org"
 arch="aarch64"
@@ -19,6 +19,10 @@ package() {
 		ROMv4_be_patch_1_1_hdr.bin \
 		WIFI_RAM_CODE_6759 \
 		WMT_SOC.cfg \
+		fm_cust.cfg \
+		mt6631_fm_v1_coeff.bin \
+		mt6631_fm_v1_patch.bin \
+		MNL.bin \
 		mt6771_wifi_custom.bin \
 		mt6771_wifi_nvram.bin \
 		-t "$pkgdir/$_fwdir"
@@ -26,5 +30,5 @@ package() {
 }
 
 sha512sums="
-11f6540f356eb30ed3d04320de57332bfa731a7633f9ddffe80e04135c7eee90c7719a4fbb527d77551ceb876d3ec9174410cadbc33d1eff717e546645a9b9bd  firmware-realme-rmx1831-1.tar.gz
+1dd2129a5dc29f73557770c5d6d3564351fb945f44fc5c0a196a93d8c0bec95798c16f5cb6cea7a17357f1312f62ae523c4ef0ef00fcfbfffdffb36c6fce4883  firmware-realme-rmx1831-1.tar.gz
 "

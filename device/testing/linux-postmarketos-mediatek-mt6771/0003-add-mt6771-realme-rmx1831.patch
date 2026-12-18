@@ -237,7 +237,7 @@ new file mode 100644
 index 0000000..9009b58
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
-@@ -0,0 +1,932 @@
+@@ -0,0 +1,966 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Device Tree Source for Realme U1 (RMX1831)
@@ -518,6 +518,12 @@ index 0000000..9009b58
 +			vcn18-supply = <&mt6358_vcn18_reg>;
 +			vcn28-supply = <&mt6358_vcn28_reg>;
 +			vcn33-supply = <&mt6358_vcn33_reg>;
++			pinctrl-names = "default", "gps_lna_state_init",
++					"gps_lna_state_oh", "gps_lna_state_ol";
++			pinctrl-0 = <&consys_pins_default>;
++			pinctrl-1 = <&gpslna_pins_init>;
++			pinctrl-2 = <&gpslna_pins_oh>;
++			pinctrl-3 = <&gpslna_pins_ol>;
 +		};
 +
 +		wifi: wifi@180f0000 {
@@ -977,6 +983,34 @@ index 0000000..9009b58
 +			pinmux = <PINMUX_GPIO91__FUNC_GPIO91>;
 +			input-enable;
 +			bias-disable;
++		};
++	};
++
++	consys_pins_default: consys-pins-default {
++	};
++
++	gpslna_pins_init: gpslna@0 {
++		pins_cmd_dat {
++			pinmux = <PINMUX_GPIO169__FUNC_GPIO169>;
++			slew-rate = <1>;
++			bias-disable;
++			output-low;
++		};
++	};
++
++	gpslna_pins_oh: gpslna@1 {
++		pins_cmd_dat {
++			pinmux = <PINMUX_GPIO169__FUNC_GPIO169>;
++			slew-rate = <1>;
++			output-high;
++		};
++	};
++
++	gpslna_pins_ol: gpslna@2 {
++		pins_cmd_dat {
++			pinmux = <PINMUX_GPIO169__FUNC_GPIO169>;
++			slew-rate = <1>;
++			output-low;
 +		};
 +	};
 +

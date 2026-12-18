@@ -1,0 +1,603 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""GTK4 / Libadwaita FM Radio frontend wrapping /usr/bin/fmradio."""
+
+import json
+import os
+import pty
+import re
+import signal
+import subprocess
+import termios
+import threading
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk  # noqa: E402
+
+CONFIG_DIR = os.path.expanduser("~/.config/fmradio")
+STATIONS_PATH = os.path.join(CONFIG_DIR, "stations.json")
+PA_CARD = "alsa_card.platform-mt6771-sound"
+
+SEEK_RE = re.compile(r"^Seek\s+([0-9]+\.[0-9]+)\s+MHz\s*\(([^)]+)\)")
+TUNE_RE = re.compile(r"^Tuned\s+([0-9]+\.[0-9]+)\s+MHz")
+ON_RE = re.compile(r"^FM on\s*\(.*freq=([0-9]+\.[0-9]+)\s+MHz\s+rssi=(-?[0-9]+)")
+SCAN_VALID_RE = re.compile(r"^\s*([0-9]+\.[0-9]+)\s+MHz\s*\(rssi=(-?[0-9]+),\s*valid\)")
+SCAN_PEAK_RE = re.compile(r"^\s*([0-9]+\.[0-9]+)\s+MHz\s*\(rssi=(-?[0-9]+)\)")
+RSSI_RE = re.compile(r"^RSSI=(-?[0-9]+)")
+
+
+class FmRadioWindow(Adw.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="FM Radio")
+        self.set_default_size(360, 700)
+
+        self.proc = None
+        self.master_fd = None
+        self.reader_thread = None
+        self.playing = False
+        self.scanning = False
+        self.current_freq = 101.9
+        self.current_rssi = None
+        self.antenna = 0
+        self.nr_mode = 1
+        self.slider_lock = False
+        self.tune_timer_id = None
+        self.stations = {}  # freq_str -> {"label": str, "rssi": int|None, "fav": bool}
+
+        self._load_state()
+        self._build_ui()
+        self.connect("close-request", self._on_close_request)
+
+    def _load_state(self):
+        try:
+            with open(STATIONS_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            self.current_freq = float(data.get("last_freq", 101.9))
+            self.nr_mode = int(data.get("nr_mode", 1)) % 3
+            self.stations = data.get("stations", {})
+        except Exception:
+            self.stations = {
+                "101.9": {"label": "101.9 MHz", "rssi": None, "fav": True},
+                "102.5": {"label": "102.5 MHz", "rssi": None, "fav": False},
+                "105.3": {"label": "105.3 MHz", "rssi": None, "fav": False},
+                "107.5": {"label": "107.5 MHz", "rssi": None, "fav": False},
+            }
+
+    def _save_state(self):
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            with open(STATIONS_PATH, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "last_freq": round(self.current_freq, 1),
+                        "nr_mode": self.nr_mode,
+                        "stations": self.stations,
+                    },
+                    f,
+                    indent=2,
+                )
+        except Exception:
+            pass
+
+    def _build_ui(self):
+        css = Gtk.CssProvider()
+        css.load_from_data(
+            b".freq-label { font-size: 46px; font-weight: 800; font-variant-numeric: tabular-nums; }"
+            b".unit-label { font-size: 16px; opacity: 0.7; }"
+            b".pill-btn { border-radius: 999px; }"
+        )
+        Gtk.StyleContext.add_provider_for_display(
+            self.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.set_content(root)
+
+        header = Adw.HeaderBar()
+        self.scan_btn = Gtk.Button(label="Scan")
+        self.scan_btn.connect("clicked", self._on_scan_clicked)
+        header.pack_start(self.scan_btn)
+
+        self.fav_btn = Gtk.Button(icon_name="non-starred-symbolic")
+        self.fav_btn.set_tooltip_text("Save / Unsave station")
+        self.fav_btn.connect("clicked", self._on_fav_clicked)
+        header.pack_end(self.fav_btn)
+        root.append(header)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        body.set_margin_top(16)
+        body.set_margin_bottom(12)
+        body.set_margin_start(16)
+        body.set_margin_end(16)
+        body.set_vexpand(True)
+        root.append(body)
+
+        # Frequency & Status Card
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        card.add_css_class("card")
+        card.set_margin_bottom(4)
+
+        freq_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        freq_row.set_halign(Gtk.Align.CENTER)
+        freq_row.set_margin_top(14)
+        self.freq_label = Gtk.Label(label=f"{self.current_freq:.1f}")
+        self.freq_label.add_css_class("freq-label")
+        unit_label = Gtk.Label(label="MHz")
+        unit_label.add_css_class("unit-label")
+        unit_label.set_valign(Gtk.Align.BASELINE)
+        freq_row.append(self.freq_label)
+        freq_row.append(unit_label)
+        card.append(freq_row)
+
+        self.status_label = Gtk.Label(label="Tap Play to start FM Radio")
+        self.status_label.add_css_class("dim-label")
+        self.status_label.set_margin_bottom(14)
+        card.append(self.status_label)
+        body.append(card)
+
+        # Frequency Slider
+        self.freq_scale = Gtk.Scale.new_with_range(
+            Gtk.Orientation.HORIZONTAL, 87.5, 108.0, 0.1
+        )
+        self.freq_scale.set_draw_value(False)
+        self.freq_scale.set_value(self.current_freq)
+        self.freq_scale.connect("value-changed", self._on_slider_changed)
+        body.append(self.freq_scale)
+
+        # Transport Controls
+        ctrl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        ctrl.set_halign(Gtk.Align.CENTER)
+
+        self.seek_down_btn = Gtk.Button(icon_name="media-skip-backward-symbolic")
+        self.seek_down_btn.add_css_class("circular")
+        self.seek_down_btn.set_size_request(44, 44)
+        self.seek_down_btn.set_tooltip_text("Seek Down")
+        self.seek_down_btn.connect("clicked", lambda *_: self._send_cmd("d"))
+
+        step_down_btn = Gtk.Button(label="-0.1")
+        step_down_btn.add_css_class("pill-btn")
+        step_down_btn.connect("clicked", lambda *_: self._step_freq(-0.1))
+
+        self.play_btn = Gtk.Button(icon_name="media-playback-start-symbolic")
+        self.play_btn.add_css_class("suggested-action")
+        self.play_btn.add_css_class("circular")
+        self.play_btn.set_size_request(60, 60)
+        self.play_btn.connect("clicked", self._on_play_toggled)
+
+        step_up_btn = Gtk.Button(label="+0.1")
+        step_up_btn.add_css_class("pill-btn")
+        step_up_btn.connect("clicked", lambda *_: self._step_freq(0.1))
+
+        self.seek_up_btn = Gtk.Button(icon_name="media-skip-forward-symbolic")
+        self.seek_up_btn.add_css_class("circular")
+        self.seek_up_btn.set_size_request(44, 44)
+        self.seek_up_btn.set_tooltip_text("Seek Up")
+        self.seek_up_btn.connect("clicked", lambda *_: self._send_cmd("u"))
+
+        for b in (self.seek_down_btn, step_down_btn, self.play_btn, step_up_btn, self.seek_up_btn):
+            ctrl.append(b)
+        body.append(ctrl)
+
+        # Output / Antenna / Volume Row
+        opts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.out_btn = Gtk.ToggleButton(label="Speaker")
+        self.out_btn.set_tooltip_text("Route audio to Loudspeaker (while keeping headphone antenna)")
+        self.out_btn.connect("toggled", self._on_output_toggled)
+
+        self.ant_btn = Gtk.ToggleButton(label="Internal Ant")
+        self.ant_btn.set_tooltip_text("Switch between Wired Headphone and Internal antenna")
+        self.ant_btn.connect("toggled", self._on_ant_toggled)
+
+        nr_names = ("NR: Off", "NR: Low", "NR: High")
+        self.nr_btn = Gtk.Button(label=nr_names[self.nr_mode])
+        self.nr_btn.set_tooltip_text("Cycle FM noise reduction: Off (stereo) / Low (mono+9kHz) / High (mono+6kHz+gate)")
+        self.nr_btn.connect("clicked", self._on_nr_clicked)
+
+        self.vol_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 15, 1)
+        self.vol_scale.set_draw_value(False)
+        self.vol_scale.set_hexpand(True)
+        self.vol_scale.set_value(15)
+        self.vol_scale.connect("value-changed", self._on_vol_changed)
+
+        opts.append(self.out_btn)
+        opts.append(self.ant_btn)
+        opts.append(self.nr_btn)
+        opts.append(Gtk.Image(icon_name="audio-volume-high-symbolic"))
+        opts.append(self.vol_scale)
+        body.append(opts)
+
+        # Station List
+        list_hdr = Gtk.Label(label="Stations")
+        list_hdr.set_xalign(0)
+        list_hdr.add_css_class("heading")
+        body.append(list_hdr)
+
+        sc = Gtk.ScrolledWindow()
+        sc.set_vexpand(True)
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.station_list = Gtk.ListBox()
+        self.station_list.add_css_class("boxed-list")
+        self.station_list.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.station_list.connect("row-activated", self._on_station_activated)
+        sc.set_child(self.station_list)
+        body.append(sc)
+
+        self._refresh_station_list()
+        self._update_fav_icon()
+
+    def _update_fav_icon(self):
+        key = f"{self.current_freq:.1f}"
+        is_fav = self.stations.get(key, {}).get("fav", False)
+        self.fav_btn.set_icon_name(
+            "starred-symbolic" if is_fav else "non-starred-symbolic"
+        )
+
+    def _refresh_station_list(self):
+        while (child := self.station_list.get_first_child()) is not None:
+            self.station_list.remove(child)
+
+        items = sorted(self.stations.items(), key=lambda kv: float(kv[0]))
+        for key, info in items:
+            row = Adw.ActionRow()
+            row.set_title(f"{float(key):.1f} MHz")
+            sub = []
+            if info.get("fav"):
+                sub.append("Saved")
+            if info.get("rssi") is not None:
+                sub.append(f"RSSI {info['rssi']}")
+            if sub:
+                row.set_subtitle(" • ".join(sub))
+            row.set_activatable(True)
+            row._freq_val = float(key)
+            if info.get("fav"):
+                row.add_suffix(Gtk.Image(icon_name="starred-symbolic"))
+            self.station_list.append(row)
+
+    def _set_freq_ui(self, freq):
+        self.current_freq = round(min(108.0, max(87.5, freq)), 1)
+        self.freq_label.set_label(f"{self.current_freq:.1f}")
+        self.slider_lock = True
+        self.freq_scale.set_value(self.current_freq)
+        self.slider_lock = False
+        self._update_fav_icon()
+
+    def _update_status_ui(self, text=None):
+        if text:
+            self.status_label.set_label(text)
+            return
+        if not self.playing:
+            self.status_label.set_label("Stopped")
+            return
+        ant_str = "Internal Ant" if self.antenna else "Wired Ant"
+        rssi_str = f"RSSI {self.current_rssi}" if self.current_rssi is not None else "Live"
+        self.status_label.set_label(f"{rssi_str} • {ant_str}")
+
+    def _desired_profile(self):
+        return (
+            "HiFi (Headset, Speaker)"
+            if self.out_btn.get_active()
+            else "HiFi (Headphones, Headset)"
+        )
+
+    def _switch_profile(self, profile):
+        import time
+
+        subprocess.run(
+            ["pactl", "set-card-profile", PA_CARD, "off"],
+            check=False,
+            timeout=2,
+        )
+        time.sleep(0.1)
+        subprocess.run(
+            ["pactl", "set-card-profile", PA_CARD, profile],
+            check=False,
+            timeout=2,
+        )
+        subprocess.run(
+            ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "0"],
+            check=False,
+            timeout=2,
+        )
+
+    def _ensure_audio_sink(self):
+        try:
+            sinks = subprocess.check_output(
+                ["pactl", "list", "sinks", "short"], text=True, timeout=2
+            )
+            if "mt6771-sound" not in sinks:
+                self._switch_profile(self._desired_profile())
+        except Exception:
+            pass
+
+    def _start_fm(self):
+        if self.playing:
+            return
+        self._ensure_audio_sink()
+        master_fd, slave_fd = pty.openpty()
+        attrs = termios.tcgetattr(slave_fd)
+        attrs[3] &= ~termios.ECHO
+        termios.tcsetattr(slave_fd, termios.TCSANOW, attrs)
+
+        cmd = ["fmradio", "--nr", str(self.nr_mode)]
+        if self.antenna:
+            cmd.append("--short-ant")
+        cmd.append(f"{self.current_freq:.1f}")
+
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                close_fds=True,
+            )
+        except Exception as e:
+            os.close(master_fd)
+            os.close(slave_fd)
+            self._update_status_ui(f"Error: {e}")
+            return
+
+        os.close(slave_fd)
+        self.master_fd = master_fd
+        self.playing = True
+        self.play_btn.set_icon_name("media-playback-stop-symbolic")
+        self._update_status_ui("Starting...")
+
+        self.reader_thread = threading.Thread(
+            target=self._read_loop, args=(master_fd,), daemon=True
+        )
+        self.reader_thread.start()
+
+    def _stop_fm(self):
+        if not self.playing and not self.proc:
+            return
+        self.playing = False
+        self.scanning = False
+        if self.master_fd is not None:
+            try:
+                os.write(self.master_fd, b"q\n")
+            except OSError:
+                pass
+        if self.proc:
+            try:
+                self.proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                self.proc.send_signal(signal.SIGTERM)
+                try:
+                    self.proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+            self.proc = None
+        if self.master_fd is not None:
+            try:
+                os.close(self.master_fd)
+            except OSError:
+                pass
+            self.master_fd = None
+        self.play_btn.set_icon_name("media-playback-start-symbolic")
+        self.scan_btn.set_sensitive(True)
+        self._update_status_ui("Stopped")
+        self._save_state()
+
+    def _read_loop(self, fd):
+        buf = b""
+        while True:
+            try:
+                chunk = os.read(fd, 512)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf += chunk
+            while b"\n" in buf:
+                line_b, buf = buf.split(b"\n", 1)
+                line = line_b.decode("utf-8", errors="replace").strip("\r")
+                GLib.idle_add(self._handle_line, line)
+        GLib.idle_add(self._on_proc_ended)
+
+    def _on_proc_ended(self):
+        if self.playing:
+            self._stop_fm()
+
+    def _handle_line(self, line):
+        m = ON_RE.match(line)
+        if m:
+            self.current_rssi = int(m.group(2))
+            self._set_freq_ui(float(m.group(1)))
+            self._update_status_ui()
+            return
+        m = TUNE_RE.match(line)
+        if m:
+            self._set_freq_ui(float(m.group(1)))
+            self._send_cmd("r")
+            return
+        m = SEEK_RE.match(line)
+        if m:
+            self._set_freq_ui(float(m.group(1)))
+            self.scanning = False
+            self._update_status_ui(f"Found {m.group(1)} MHz ({m.group(2)})")
+            self._send_cmd("r")
+            return
+        m = RSSI_RE.match(line)
+        if m:
+            self.current_rssi = int(m.group(1))
+            self._update_status_ui()
+            return
+        if line.startswith("Scanning"):
+            self.scanning = True
+            self._update_status_ui("Scanning 87.5 - 108.0 MHz...")
+            return
+        m = SCAN_VALID_RE.match(line) or SCAN_PEAK_RE.match(line)
+        if m and self.scanning:
+            f_key = f"{float(m.group(1)):.1f}"
+            rssi = int(m.group(2))
+            prev = self.stations.get(f_key, {})
+            self.stations[f_key] = {
+                "label": f"{f_key} MHz",
+                "rssi": rssi,
+                "fav": prev.get("fav", False),
+            }
+            self._refresh_station_list()
+            self._save_state()
+            return
+        if line.startswith("Antenna="):
+            self.antenna = int(line.split("=", 1)[1])
+            self._update_status_ui()
+
+    def _send_cmd(self, cmd):
+        if not self.playing or self.master_fd is None:
+            if cmd in ("u", "d"):
+                self._start_fm()
+            return
+        if cmd in ("u", "d"):
+            self._update_status_ui("Seeking...")
+        try:
+            os.write(self.master_fd, (cmd + "\n").encode("utf-8"))
+        except OSError:
+            pass
+
+    def _on_play_toggled(self, *_args):
+        if self.playing:
+            self._stop_fm()
+        else:
+            self._start_fm()
+
+    def _step_freq(self, delta):
+        target = round(min(108.0, max(87.5, self.current_freq + delta)), 1)
+        self._set_freq_ui(target)
+        if self.playing:
+            self._send_cmd(f"t {target:.1f}")
+        self._save_state()
+
+    def _on_slider_changed(self, scale):
+        if self.slider_lock:
+            return
+        target = round(scale.get_value(), 1)
+        self.current_freq = target
+        self.freq_label.set_label(f"{target:.1f}")
+        self._update_fav_icon()
+        if self.tune_timer_id:
+            GLib.source_remove(self.tune_timer_id)
+        self.tune_timer_id = GLib.timeout_add(150, self._commit_slider_tune, target)
+
+    def _commit_slider_tune(self, target):
+        self.tune_timer_id = None
+        if self.playing:
+            self._send_cmd(f"t {target:.1f}")
+        self._save_state()
+        return False
+
+    def _on_scan_clicked(self, *_args):
+        # Preserve only favorited stations before fresh scan
+        self.stations = {k: v for k, v in self.stations.items() if v.get("fav")}
+        self._refresh_station_list()
+        if self.playing:
+            self.scanning = True
+            self._send_cmd("s")
+        else:
+            self.scan_btn.set_sensitive(False)
+            self._update_status_ui("Scanning 87.5 - 108.0 MHz...")
+            threading.Thread(target=self._run_offline_scan, daemon=True).start()
+
+    def _run_offline_scan(self):
+        try:
+            out = subprocess.check_output(["fmradio", "scan"], text=True, timeout=30)
+            GLib.idle_add(self._finish_offline_scan, out)
+        except Exception as e:
+            GLib.idle_add(self._finish_offline_scan, f"ERR:{e}")
+
+    def _finish_offline_scan(self, output):
+        self.scan_btn.set_sensitive(True)
+        if output.startswith("ERR:"):
+            self._update_status_ui(output)
+            return
+        for line in output.splitlines():
+            m = SCAN_VALID_RE.match(line) or SCAN_PEAK_RE.match(line)
+            if m:
+                f_key = f"{float(m.group(1)):.1f}"
+                prev = self.stations.get(f_key, {})
+                self.stations[f_key] = {
+                    "label": f"{f_key} MHz",
+                    "rssi": int(m.group(2)),
+                    "fav": prev.get("fav", False),
+                }
+        self._refresh_station_list()
+        self._save_state()
+        self._update_status_ui(f"Scan complete ({len(self.stations)} stations)")
+
+    def _on_fav_clicked(self, *_args):
+        key = f"{self.current_freq:.1f}"
+        entry = self.stations.get(key, {"label": f"{key} MHz", "rssi": self.current_rssi, "fav": False})
+        entry["fav"] = not entry.get("fav", False)
+        if entry["fav"]:
+            self.stations[key] = entry
+        elif entry.get("rssi") is None:
+            self.stations.pop(key, None)
+        else:
+            self.stations[key] = entry
+        self._update_fav_icon()
+        self._refresh_station_list()
+        self._save_state()
+
+    def _on_station_activated(self, _lb, row):
+        f = getattr(row, "_freq_val", None)
+        if f is None:
+            return
+        self._set_freq_ui(f)
+        if self.playing:
+            self._send_cmd(f"t {f:.1f}")
+        else:
+            self._start_fm()
+        self._save_state()
+
+    def _on_output_toggled(self, _btn):
+        was_playing = self.playing
+        if was_playing:
+            self._stop_fm()
+        self._switch_profile(self._desired_profile())
+        if was_playing:
+            GLib.timeout_add(150, self._resume_after_switch)
+
+    def _resume_after_switch(self):
+        if not self.playing:
+            self._start_fm()
+        return False
+
+    def _on_ant_toggled(self, btn):
+        self.antenna = 1 if btn.get_active() else 0
+        if self.playing:
+            self._send_cmd(f"a {self.antenna}")
+        else:
+            self._update_status_ui()
+
+    def _on_nr_clicked(self, _btn):
+        nr_names = ("NR: Off", "NR: Low", "NR: High")
+        self.nr_mode = (self.nr_mode + 1) % 3
+        self.nr_btn.set_label(nr_names[self.nr_mode])
+        if self.playing:
+            self._send_cmd(f"f {self.nr_mode}")
+        self._save_state()
+
+    def _on_vol_changed(self, scale):
+        if self.playing:
+            self._send_cmd(f"v {int(scale.get_value())}")
+
+    def _on_close_request(self, *_args):
+        self._stop_fm()
+        return False
+
+
+class FmRadioApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id="org.postmarketos.FmRadio")
+
+    def do_activate(self):
+        win = self.props.active_window or FmRadioWindow(self)
+        win.present()
+
+
+if __name__ == "__main__":
+    raise SystemExit(FmRadioApp().run(None))
