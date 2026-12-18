@@ -1,0 +1,118 @@
+From: Realme U1 Mainline Port <local@rmx1831>
+Subject: [PATCH] arm64: dts: mediatek: mt6771-realme-rmx1831: enable dual-core VP6 APU
+
+Add vpu0 and vpu1 remoteproc nodes to mt8183.dtsi and enable dedicated
+DMA pools plus the shared apu-drm node on realme-rmx1831.
+---
+diff --git a/arch/arm64/boot/dts/mediatek/mt8183.dtsi b/arch/arm64/boot/dts/mediatek/mt8183.dtsi
+--- a/arch/arm64/boot/dts/mediatek/mt8183.dtsi
++++ b/arch/arm64/boot/dts/mediatek/mt8183.dtsi
+@@ -2315,6 +2315,64 @@
+ 			#clock-cells = <1>;
+ 		};
+ 
++		vpu0: apu@19180000 {
++			compatible = "mediatek,mt8183-apu";
++			reg = <0 0x19180000 0 0x1000>,
++			      <0 0x19100000 0 0x80000>;
++			reg-names = "ctrl", "tcm";
++			interrupts = <GIC_SPI 292 IRQ_TYPE_LEVEL_LOW>;
++			iommus = <&iommu M4U_PORT_IMG_IPUO>,
++				 <&iommu M4U_PORT_IMG_IPU3O>,
++				 <&iommu M4U_PORT_IMG_IPUI>;
++			clocks = <&ipu_core0 CLK_IPU_CORE0_IPU>,
++				 <&ipu_core0 CLK_IPU_CORE0_AXI>,
++				 <&ipu_core0 CLK_IPU_CORE0_JTAG>,
++				 <&topckgen CLK_TOP_MUX_DSP1>,
++				 <&topckgen CLK_TOP_MUX_IPU_IF>,
++				 <&topckgen CLK_TOP_MMPLL_D6>,
++				 <&topckgen CLK_TOP_MMPLL_D7>,
++				 <&topckgen CLK_TOP_UNIVPLL_D3>,
++				 <&topckgen CLK_TOP_SYSPLL_D3>,
++				 <&topckgen CLK_TOP_UNIVPLL_D2_D2>,
++				 <&topckgen CLK_TOP_UNIVPLL_D3_D2>;
++			clock-names = "ipu", "axi", "jtag", "dsp", "if",
++				      "opp_525m", "opp_450m", "opp_416m",
++				      "opp_364m", "opp_312m", "opp_208m";
++			power-domains = <&spm MT8183_POWER_DOMAIN_VPU_CORE0>;
++			firmware-name = "mediatek/mt8183/apu0.elf";
++			status = "disabled";
++		};
++
++		vpu1: apu@19280000 {
++			compatible = "mediatek,mt8183-apu";
++			reg = <0 0x19280000 0 0x1000>,
++			      <0 0x19200000 0 0x80000>;
++			reg-names = "ctrl", "tcm";
++			interrupts = <GIC_SPI 293 IRQ_TYPE_LEVEL_LOW>;
++			iommus = <&iommu M4U_PORT_CAM_IPUO>,
++				 <&iommu M4U_PORT_CAM_IPU2O>,
++				 <&iommu M4U_PORT_CAM_IPU3O>,
++				 <&iommu M4U_PORT_CAM_IPUI>,
++				 <&iommu M4U_PORT_CAM_IPU2I>;
++			clocks = <&ipu_core1 CLK_IPU_CORE1_IPU>,
++				 <&ipu_core1 CLK_IPU_CORE1_AXI>,
++				 <&ipu_core1 CLK_IPU_CORE1_JTAG>,
++				 <&topckgen CLK_TOP_MUX_DSP2>,
++				 <&topckgen CLK_TOP_MUX_IPU_IF>,
++				 <&topckgen CLK_TOP_MMPLL_D6>,
++				 <&topckgen CLK_TOP_MMPLL_D7>,
++				 <&topckgen CLK_TOP_UNIVPLL_D3>,
++				 <&topckgen CLK_TOP_SYSPLL_D3>,
++				 <&topckgen CLK_TOP_UNIVPLL_D2_D2>,
++				 <&topckgen CLK_TOP_UNIVPLL_D3_D2>;
++			clock-names = "ipu", "axi", "jtag", "dsp", "if",
++				      "opp_525m", "opp_450m", "opp_416m",
++				      "opp_364m", "opp_312m", "opp_208m";
++			power-domains = <&spm MT8183_POWER_DOMAIN_VPU_CORE1>;
++			firmware-name = "mediatek/mt8183/apu1.elf";
++			status = "disabled";
++		};
++
+ 		camsys: syscon@1a000000 {
+ 			compatible = "mediatek,mt8183-camsys", "syscon";
+ 			reg = <0 0x1a000000 0 0x1000>;
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
+--- a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
+@@ -88,6 +88,26 @@
+ 			alignment = <0 0x200000>;
+ 			alloc-ranges = <0 0x40000000 0 0x80000000>;
+ 		};
++
++		vpu0_mem: vpu0-dma-pool {
++			compatible = "shared-dma-pool";
++			size = <0 0x01000000>;
++			alignment = <0 0x00100000>;
++			no-map;
++		};
++
++		vpu1_mem: vpu1-dma-pool {
++			compatible = "shared-dma-pool";
++			size = <0 0x01000000>;
++			alignment = <0 0x00100000>;
++			no-map;
++		};
++	};
++
++	apu_drm: apu-drm {
++		compatible = "mediatek,apu-drm";
++		remoteproc = <&vpu0>, <&vpu1>;
++		iova = <0 0x70000000 0 0x0f000000>;
+ 	};
+ 
+ 	gpio-keys {
+@@ -964,3 +984,13 @@
+ &uart0 {
+ 	status = "okay";
+ };
++
++&vpu0 {
++	memory-region = <&vpu0_mem>;
++	status = "okay";
++};
++
++&vpu1 {
++	memory-region = <&vpu1_mem>;
++	status = "okay";
++};

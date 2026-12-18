@@ -1,0 +1,1031 @@
+From: Realme U1 Mainline Port <local@rmx1831>
+Subject: [PATCH] remoteproc: add MediaTek MT8183/MT6771 APU (Vision P6) driver
+
+Port mtk_apu_rproc from Tinnci/mt8183-apu to Linux 7.3-rc3 (using
+system_percpu_wq) to drive the dual Cadence Tensilica Vision P6 DSP cores.
+---
+diff --git a/drivers/remoteproc/Kconfig b/drivers/remoteproc/Kconfig
+--- a/drivers/remoteproc/Kconfig
++++ b/drivers/remoteproc/Kconfig
+@@ -390,6 +390,14 @@
+ 
+ 	  It's safe to say N if not interested in using RPU r5f cores.
+ 
++config MTK_APU
++	tristate "MediaTek MT8183/MT6771 APU remoteproc support"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	select RPMSG_VIRTIO
++	help
++	  Say y or m here to support MediaTek MT8183/MT6771 dual-core Vision P6
++	  AI Processing Unit (APU) via the remoteproc framework.
++
+ endif # REMOTEPROC
+ 
+ endmenu
+diff --git a/drivers/remoteproc/Makefile b/drivers/remoteproc/Makefile
+--- a/drivers/remoteproc/Makefile
++++ b/drivers/remoteproc/Makefile
+@@ -16,6 +16,7 @@
+ obj-$(CONFIG_IMX_DSP_REMOTEPROC)	+= imx_dsp_rproc.o
+ obj-$(CONFIG_INGENIC_VPU_RPROC)		+= ingenic_rproc.o
+ obj-$(CONFIG_MTK_SCP)			+= mtk_scp.o mtk_scp_ipi.o
++obj-$(CONFIG_MTK_APU)			+= mtk_apu_rproc.o
+ obj-$(CONFIG_OMAP_REMOTEPROC)		+= omap_remoteproc.o
+ obj-$(CONFIG_WKUP_M3_RPROC)		+= wkup_m3_rproc.o
+ obj-$(CONFIG_DA8XX_REMOTEPROC)		+= da8xx_remoteproc.o
+diff --git a/drivers/remoteproc/mtk_apu_rproc.c b/drivers/remoteproc/mtk_apu_rproc.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/remoteproc/mtk_apu_rproc.c
+@@ -0,0 +1,991 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Copyright (C) 2020 BayLibre SAS
++ * Forward-ported & adapted for MT8183 on Linux 6.18.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/bitops.h>
++#include <linux/clk.h>
++#include <linux/debugfs.h>
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/hrtimer.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/iommu.h>
++#include <linux/ktime.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/of_reserved_mem.h>
++#include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
++#include <linux/remoteproc.h>
++#include <linux/seq_file.h>
++#include <linux/spinlock.h>
++#include <linux/workqueue.h>
++
++#include "remoteproc_internal.h"
++
++/* MT8183 VPU (Vision P6) control registers */
++#define SW_RST					0x000c
++#define  SW_RST_OCD_HALT_ON_RST			BIT(12)
++#define  SW_RST_IPU_D_RST			BIT(8)
++#define  SW_RST_IPU_B_RST			BIT(4)
++
++#define DONE_ST					0x010c
++#define  DONE_ST_PWAITMODE			BIT(7)
++
++#define CORE_CTRL				0x0110
++#define  CORE_CTRL_PDEBUG_ENABLE		BIT(31)
++#define  CORE_CTRL_SRAM_CONFIGURE_MASK		GENMASK(29, 27)
++#define  CORE_CTRL_PBCLK_ENABLE			BIT(26)
++#define  CORE_CTRL_RUN_STALL			BIT(23)
++#define  CORE_CTRL_STATE_VECTOR_SELECT		BIT(19)
++#define  CORE_CTRL_PIF_GATED			BIT(17)
++#define  CORE_CTRL_NMI				BIT(0)
++
++#define CORE_XTENSA_INT				0x0114
++#define CORE_CTL_XTENSA_INT			0x0118
++#define CORE_CTL_XTENSA_INT_CLR			0x011c
++#define CORE_INT_MASK				0x012c
++
++#define APU_SHM_CTRL_OFF			0x0800U
++#define APU_SHM_MAGIC				0x41505553U /* "APUS" */
++
++struct mtk_apu_shm_ctrl {
++	u32 magic;
++	u32 sleeping;
++	u32 irq_wake_cnt;
++	u32 msg_cnt;
++};
++
++#define CORE_DEFAULT0				0x013c
++#define  CORE_DEFAULT0_QOS_SWAP_1		BIT(28)
++#define CORE_DEFAULT1				0x0140
++#define CORE_DEFAULT2				0x0144
++
++#define CORE_XTENSA_INFO(n)			(0x0150 + ((n) * 4))
++#define CORE_DEBUG_INFO(n)			(0x01d0 + ((n) * 4))
++#define CORE_XTENSA_ALTRESETVEC			0x01f8
++
++static bool poll_fallback = true;
++module_param(poll_fallback, bool, 0644);
++MODULE_PARM_DESC(poll_fallback,
++		 "Poll virtqueues periodically if VP6->ARM IRQ is not observed (default: true)");
++
++static bool idle_clk_gate = true;
++module_param(idle_clk_gate, bool, 0644);
++MODULE_PARM_DESC(idle_clk_gate,
++		 "Gate VP6 clocks while DSP is asleep in WAITI idle (default: true)");
++
++static bool dvfs_enable = true;
++module_param(dvfs_enable, bool, 0644);
++MODULE_PARM_DESC(dvfs_enable,
++		 "Scale VP6 OPP clocks between idle and active frequencies (default: true)");
++
++static unsigned int max_freq_mhz = 525;
++module_param(max_freq_mhz, uint, 0644);
++MODULE_PARM_DESC(max_freq_mhz,
++		 "Maximum active VP6 OPP frequency in MHz (default: 525)");
++
++static unsigned int idle_freq_mhz = 208;
++module_param(idle_freq_mhz, uint, 0644);
++MODULE_PARM_DESC(idle_freq_mhz,
++		 "Idle VP6 OPP frequency in MHz (default: 208)");
++
++struct mtk_vpu_conf {
++	u32 core_default0;
++	u32 core_default1;
++	u32 num_clks;
++	const char * const *clk_names;
++};
++
++static const char * const mt8183_clk_names[] = {
++	"ipu",
++	"axi",
++	"jtag",
++};
++
++static const struct mtk_vpu_conf mt8183_conf = {
++	/* Enable M4U AXI accesses + pre-ultra QoS */
++	.core_default0 = (0x10U << 23) | (0x10U << 18) | CORE_DEFAULT0_QOS_SWAP_1,
++	.core_default1 = (0x10U << 0) | (0x10U << 5),
++	.num_clks = ARRAY_SIZE(mt8183_clk_names),
++	.clk_names = mt8183_clk_names,
++};
++
++struct mtk_vpu_rproc {
++	struct device *dev;
++	struct rproc *rproc;
++	unsigned int core_idx;
++
++	void __iomem *base;
++	void __iomem *tcm;
++	phys_addr_t ctrl_phys;
++	int irq;
++	unsigned int num_clks;
++	struct clk_bulk_data *clks;
++	struct clk *dsp_clk;
++	struct clk *if_clk;
++	struct clk *opp_clks[6];
++	const struct mtk_vpu_conf *conf;
++
++	struct hrtimer poll_timer;
++	struct work_struct vq_work;
++	struct delayed_work dvfs_work;
++	spinlock_t kick_lock;
++	unsigned long cur_dsp_hz;
++	unsigned long cap_dsp_hz;
++	u32 sram_da;
++	struct mtk_apu_shm_ctrl *shm_ctrl;
++	u64 fast_until_ns;
++	u64 kick_ns;
++	atomic64_t irq_count;
++	atomic64_t kick_count;
++	atomic64_t poll_count;
++	atomic64_t gate_count;
++	bool clks_gated;
++	bool irq_seen;
++	bool running;
++};
++
++static u32 vpu_read32(struct mtk_vpu_rproc *vpu_rproc, u32 off)
++{
++	return readl(vpu_rproc->base + off);
++}
++
++static void vpu_write32(struct mtk_vpu_rproc *vpu_rproc, u32 off, u32 value)
++{
++	writel(value, vpu_rproc->base + off);
++}
++
++static const struct {
++	const char *name;
++	unsigned long hz;
++} mtk_vpu_opps[] = {
++	{ "opp_525m", 525000000UL },
++	{ "opp_450m", 450000000UL },
++	{ "opp_416m", 416000000UL },
++	{ "opp_364m", 364000000UL },
++	{ "opp_312m", 312000000UL },
++	{ "opp_208m", 208000000UL },
++};
++
++static DEFINE_MUTEX(vpu_dvfs_lock);
++static unsigned long vpu_if_req_hz[2];
++
++static struct clk *mtk_vpu_pick_opp(struct mtk_vpu_rproc *vpu_rproc,
++				    unsigned long target_hz,
++				    unsigned long *out_hz)
++{
++	int i, last = -1;
++
++	for (i = 0; i < ARRAY_SIZE(mtk_vpu_opps); i++) {
++		if (!vpu_rproc->opp_clks[i])
++			continue;
++		last = i;
++		if (mtk_vpu_opps[i].hz <= target_hz) {
++			if (out_hz)
++				*out_hz = mtk_vpu_opps[i].hz;
++			return vpu_rproc->opp_clks[i];
++		}
++	}
++	if (last >= 0) {
++		if (out_hz)
++			*out_hz = mtk_vpu_opps[last].hz;
++		return vpu_rproc->opp_clks[last];
++	}
++	if (out_hz)
++		*out_hz = target_hz;
++	return NULL;
++}
++
++static unsigned long mtk_vpu_target_max_hz(const struct mtk_vpu_rproc *vpu_rproc)
++{
++	unsigned long max_hz = clamp_t(unsigned int, READ_ONCE(max_freq_mhz), 208U, 525U) * 1000000UL;
++	unsigned long cap_hz = READ_ONCE(vpu_rproc->cap_dsp_hz);
++
++	if (cap_hz)
++		max_hz = min(max_hz, cap_hz);
++	return max_hz;
++}
++
++static unsigned long mtk_vpu_target_idle_hz(const struct mtk_vpu_rproc *vpu_rproc)
++{
++	unsigned long idle_hz = clamp_t(unsigned int, READ_ONCE(idle_freq_mhz), 208U, 525U) * 1000000UL;
++
++	return min(idle_hz, mtk_vpu_target_max_hz(vpu_rproc));
++}
++
++static void mtk_vpu_set_opp_hz(struct mtk_vpu_rproc *vpu_rproc,
++			       unsigned long target_hz, bool active)
++{
++	struct clk *dsp_parent, *if_parent;
++	unsigned long opp_hz, if_hz, picked_if_hz;
++	unsigned int idx = vpu_rproc->core_idx < 2 ? vpu_rproc->core_idx : 0;
++
++	dsp_parent = mtk_vpu_pick_opp(vpu_rproc, target_hz, &opp_hz);
++
++	/*
++	 * Always switch the topckgen MUX parent directly (clk_set_parent) rather
++	 * than calling clk_set_rate(): MUX_GATE_CLR_SET_UPD has CLK_SET_RATE_PARENT,
++	 * which would otherwise re-program mmpll itself and destabilize display/MM!
++	 */
++	mutex_lock(&vpu_dvfs_lock);
++	if (vpu_rproc->dsp_clk && dsp_parent) {
++		clk_set_parent(vpu_rproc->dsp_clk, dsp_parent);
++		WRITE_ONCE(vpu_rproc->cur_dsp_hz, opp_hz);
++	} else {
++		WRITE_ONCE(vpu_rproc->cur_dsp_hz, opp_hz);
++	}
++	vpu_if_req_hz[idx] = active ? opp_hz : 0;
++	if (vpu_rproc->if_clk) {
++		if_hz = max(vpu_if_req_hz[0], vpu_if_req_hz[1]);
++		if (!if_hz)
++			if_hz = mtk_vpu_target_idle_hz(vpu_rproc);
++		if_parent = mtk_vpu_pick_opp(vpu_rproc, if_hz, &picked_if_hz);
++		if (if_parent)
++			clk_set_parent(vpu_rproc->if_clk, if_parent);
++	}
++	mutex_unlock(&vpu_dvfs_lock);
++}
++
++static void mtk_vpu_dvfs_work(struct work_struct *work)
++{
++	struct mtk_vpu_rproc *vpu_rproc =
++		container_of(work, struct mtk_vpu_rproc, dvfs_work.work);
++	unsigned long target_hz;
++	u64 now, fast_until;
++
++	if (!READ_ONCE(vpu_rproc->running))
++		return;
++
++	now = ktime_get_ns();
++	fast_until = READ_ONCE(vpu_rproc->fast_until_ns);
++	if (!READ_ONCE(dvfs_enable) || now < fast_until) {
++		mtk_vpu_pick_opp(vpu_rproc, mtk_vpu_target_max_hz(vpu_rproc), &target_hz);
++		if (READ_ONCE(vpu_rproc->cur_dsp_hz) != target_hz)
++			mtk_vpu_set_opp_hz(vpu_rproc, target_hz, true);
++		if (READ_ONCE(dvfs_enable) && now < fast_until)
++			mod_delayed_work(system_wq, &vpu_rproc->dvfs_work,
++					 nsecs_to_jiffies(fast_until - now) + 1);
++		return;
++	}
++
++	mtk_vpu_pick_opp(vpu_rproc, mtk_vpu_target_idle_hz(vpu_rproc), &target_hz);
++	if (READ_ONCE(vpu_rproc->cur_dsp_hz) != target_hz)
++		mtk_vpu_set_opp_hz(vpu_rproc, target_hz, true);
++}
++
++static void mtk_vpu_clks_on_locked(struct mtk_vpu_rproc *vpu_rproc)
++{
++	lockdep_assert_held(&vpu_rproc->kick_lock);
++	if (vpu_rproc->clks_gated) {
++		if (clk_bulk_enable(vpu_rproc->num_clks, vpu_rproc->clks) == 0)
++			vpu_rproc->clks_gated = false;
++	}
++}
++
++static void mtk_vpu_clks_off_locked(struct mtk_vpu_rproc *vpu_rproc)
++{
++	lockdep_assert_held(&vpu_rproc->kick_lock);
++	if (!vpu_rproc->clks_gated && READ_ONCE(idle_clk_gate)) {
++		clk_bulk_disable(vpu_rproc->num_clks, vpu_rproc->clks);
++		vpu_rproc->clks_gated = true;
++		atomic64_inc(&vpu_rproc->gate_count);
++	}
++}
++
++static void mtk_vpu_schedule_hrtimer(struct mtk_vpu_rproc *vpu_rproc,
++				     u64 delay_us)
++{
++	if (!poll_fallback || READ_ONCE(vpu_rproc->irq_seen))
++		return;
++	if (!READ_ONCE(vpu_rproc->running))
++		return;
++
++	hrtimer_start(&vpu_rproc->poll_timer,
++		      ns_to_ktime(delay_us * NSEC_PER_USEC),
++		      HRTIMER_MODE_REL);
++}
++
++static enum hrtimer_restart mtk_vpu_poll_timer_cb(struct hrtimer *timer)
++{
++	struct mtk_vpu_rproc *vpu_rproc =
++		container_of(timer, struct mtk_vpu_rproc, poll_timer);
++
++	if (poll_fallback && !READ_ONCE(vpu_rproc->irq_seen) &&
++	    READ_ONCE(vpu_rproc->running))
++		queue_work(system_highpri_wq, &vpu_rproc->vq_work);
++
++	return HRTIMER_NORESTART;
++}
++
++static void mtk_vpu_vq_work(struct work_struct *work)
++{
++	struct mtk_vpu_rproc *vpu_rproc =
++		container_of(work, struct mtk_vpu_rproc, vq_work);
++	struct rproc *rproc = vpu_rproc->rproc;
++	struct mtk_apu_shm_ctrl *ctrl;
++	irqreturn_t r0, r1;
++	unsigned long flags;
++	u64 now, age_ns, delay_us;
++	bool dsp_idle;
++
++	if (!poll_fallback || READ_ONCE(vpu_rproc->irq_seen))
++		return;
++	if (!READ_ONCE(vpu_rproc->running))
++		return;
++
++	atomic64_inc(&vpu_rproc->poll_count);
++	r0 = rproc_vq_interrupt(rproc, 0);
++	r1 = rproc_vq_interrupt(rproc, 1);
++
++	now = ktime_get_ns();
++	spin_lock_irqsave(&vpu_rproc->kick_lock, flags);
++	if (!vpu_rproc->running || vpu_rproc->clks_gated) {
++		spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
++		return;
++	}
++	if (r0 == IRQ_HANDLED)
++		vpu_rproc->fast_until_ns = now + 20ULL * NSEC_PER_MSEC;
++
++	ctrl = vpu_rproc->shm_ctrl;
++	dsp_idle = (vpu_read32(vpu_rproc, DONE_ST) & DONE_ST_PWAITMODE) &&
++		   (!ctrl || READ_ONCE(ctrl->magic) != APU_SHM_MAGIC ||
++		    READ_ONCE(ctrl->sleeping));
++
++	/*
++	 * Note: virtio_rpmsg_bus does not drain svq (vring 1) inside
++	 * rpmsg_xmit_done(), so r1 stays IRQ_HANDLED after TX until the next
++	 * send; gate idle checks on rvq (r0) only.
++	 */
++	if (dsp_idle && r0 != IRQ_HANDLED && now >= vpu_rproc->fast_until_ns) {
++		mtk_vpu_clks_off_locked(vpu_rproc);
++		spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
++		return;
++	}
++	age_ns = now - vpu_rproc->kick_ns;
++	spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
++	if (r0 == IRQ_HANDLED || age_ns < 2ULL * NSEC_PER_MSEC)
++		delay_us = 150;
++	else if (age_ns < 20ULL * NSEC_PER_MSEC)
++		delay_us = 500;
++	else if (dsp_idle)
++		delay_us = 10000;
++	else
++		delay_us = 2000;
++
++	mtk_vpu_schedule_hrtimer(vpu_rproc, delay_us);
++}
++
++static int mtk_vpu_rproc_prepare(struct rproc *rproc)
++{
++	struct mtk_vpu_rproc *vpu_rproc = rproc->priv;
++	int ret;
++
++	ret = pm_runtime_resume_and_get(vpu_rproc->dev);
++	if (ret < 0) {
++		dev_err(vpu_rproc->dev, "pm_runtime_resume_and_get failed: %d\n", ret);
++		return ret;
++	}
++
++	usleep_range(500, 600);
++
++	mtk_vpu_set_opp_hz(vpu_rproc, mtk_vpu_target_max_hz(vpu_rproc), true);
++
++	ret = clk_bulk_prepare_enable(vpu_rproc->num_clks, vpu_rproc->clks);
++	if (ret) {
++		dev_err(vpu_rproc->dev, "clk_bulk_prepare_enable failed: %d\n", ret);
++		pm_runtime_put_sync(vpu_rproc->dev);
++		return ret;
++	}
++	vpu_rproc->clks_gated = false;
++	atomic64_set(&vpu_rproc->gate_count, 0);
++
++	/*
++	 * Attach the default shared M4U domain only while prepared so
++	 * rproc_disable_iommu() does not free the shared group domain on stop.
++	 */
++	rproc->domain = iommu_get_domain_for_dev(vpu_rproc->dev);
++	if (!rproc->domain) {
++		dev_err(vpu_rproc->dev, "Failed to get IOMMU domain\n");
++		clk_bulk_disable_unprepare(vpu_rproc->num_clks, vpu_rproc->clks);
++		pm_runtime_put_sync(vpu_rproc->dev);
++		return -ENODEV;
++	}
++
++	return 0;
++}
++
++static int mtk_vpu_rproc_unprepare(struct rproc *rproc)
++{
++	struct mtk_vpu_rproc *vpu_rproc = rproc->priv;
++	unsigned long flags;
++
++	cancel_delayed_work_sync(&vpu_rproc->dvfs_work);
++	rproc->domain = NULL;
++	spin_lock_irqsave(&vpu_rproc->kick_lock, flags);
++	mtk_vpu_clks_on_locked(vpu_rproc);
++	spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
++	clk_bulk_disable_unprepare(vpu_rproc->num_clks, vpu_rproc->clks);
++	mtk_vpu_set_opp_hz(vpu_rproc, mtk_vpu_target_idle_hz(vpu_rproc), false);
++	pm_runtime_put_sync(vpu_rproc->dev);
++
++	return 0;
++}
++
++static int mtk_vpu_rproc_start(struct rproc *rproc)
++{
++	struct mtk_vpu_rproc *vpu_rproc = rproc->priv;
++	u32 core_ctrl;
++
++	vpu_rproc->irq_seen = false;
++	atomic64_set(&vpu_rproc->irq_count, 0);
++	atomic64_set(&vpu_rproc->kick_count, 0);
++	atomic64_set(&vpu_rproc->poll_count, 0);
++
++	WRITE_ONCE(vpu_rproc->shm_ctrl,
++		   rproc_da_to_va(rproc, vpu_rproc->sram_da + APU_SHM_CTRL_OFF,
++				  sizeof(*vpu_rproc->shm_ctrl), NULL));
++
++	vpu_write32(vpu_rproc, CORE_XTENSA_ALTRESETVEC, (u32)rproc->bootaddr);
++
++	core_ctrl = vpu_read32(vpu_rproc, CORE_CTRL);
++	core_ctrl &= ~CORE_CTRL_SRAM_CONFIGURE_MASK;
++	core_ctrl |= CORE_CTRL_PDEBUG_ENABLE | CORE_CTRL_PBCLK_ENABLE |
++		     CORE_CTRL_STATE_VECTOR_SELECT | CORE_CTRL_RUN_STALL |
++		     CORE_CTRL_PIF_GATED;
++	vpu_write32(vpu_rproc, CORE_CTRL, core_ctrl);
++
++	/* Pulse OCD halt-on-reset then B/D core resets (per MT8183 sequence) */
++	vpu_write32(vpu_rproc, SW_RST, SW_RST_OCD_HALT_ON_RST);
++	ndelay(27);
++	vpu_write32(vpu_rproc, SW_RST, 0);
++
++	vpu_write32(vpu_rproc, SW_RST, SW_RST_IPU_B_RST | SW_RST_IPU_D_RST);
++	ndelay(27);
++	vpu_write32(vpu_rproc, SW_RST, 0);
++	ndelay(27);
++
++	core_ctrl &= ~CORE_CTRL_PIF_GATED;
++	vpu_write32(vpu_rproc, CORE_CTRL, core_ctrl);
++
++	vpu_write32(vpu_rproc, CORE_DEFAULT0, vpu_rproc->conf->core_default0);
++	vpu_write32(vpu_rproc, CORE_DEFAULT1, vpu_rproc->conf->core_default1);
++
++	/*
++	 * APMCU_INT (0x114 bit 0) is active-low to GIC_SPI 292/293 (IRQ_TYPE_LEVEL_LOW),
++	 * so write BIT(0) to deassert HIGH at boot. Clear any pending ARM->DSP
++	 * CTL_XTENSA_INT (0x118) via 0x11c and unmask interrupts.
++	 */
++	vpu_write32(vpu_rproc, CORE_XTENSA_INT, BIT(0));
++	vpu_write32(vpu_rproc, CORE_CTL_XTENSA_INT_CLR, 0xffffffffU);
++	vpu_write32(vpu_rproc, CORE_INT_MASK, 0);
++
++	/* Release run stall */
++	core_ctrl &= ~CORE_CTRL_RUN_STALL;
++	vpu_write32(vpu_rproc, CORE_CTRL, core_ctrl);
++
++	/* Poll during initial virtio NS announce if VP6->ARM IRQ is silent */
++	WRITE_ONCE(vpu_rproc->running, true);
++	WRITE_ONCE(vpu_rproc->kick_ns, ktime_get_ns());
++	WRITE_ONCE(vpu_rproc->fast_until_ns,
++		   READ_ONCE(vpu_rproc->kick_ns) + 1000ULL * NSEC_PER_MSEC);
++	mtk_vpu_schedule_hrtimer(vpu_rproc, 1000);
++
++	return 0;
++}
++
++static int mtk_vpu_rproc_stop(struct rproc *rproc)
++{
++	struct mtk_vpu_rproc *vpu_rproc = rproc->priv;
++	unsigned long flags;
++	u32 core_ctrl;
++
++	WRITE_ONCE(vpu_rproc->running, false);
++	hrtimer_cancel(&vpu_rproc->poll_timer);
++	cancel_work_sync(&vpu_rproc->vq_work);
++	cancel_delayed_work_sync(&vpu_rproc->dvfs_work);
++	hrtimer_cancel(&vpu_rproc->poll_timer);
++
++	spin_lock_irqsave(&vpu_rproc->kick_lock, flags);
++	mtk_vpu_clks_on_locked(vpu_rproc);
++	WRITE_ONCE(vpu_rproc->shm_ctrl, NULL);
++	spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
++
++	vpu_write32(vpu_rproc, CORE_CTL_XTENSA_INT_CLR, BIT(0));
++	vpu_write32(vpu_rproc, CORE_XTENSA_INT, BIT(0));
++
++	core_ctrl = vpu_read32(vpu_rproc, CORE_CTRL);
++	vpu_write32(vpu_rproc, CORE_CTRL, core_ctrl | CORE_CTRL_RUN_STALL);
++	udelay(50);
++
++	vpu_write32(vpu_rproc, SW_RST, SW_RST_IPU_B_RST | SW_RST_IPU_D_RST);
++	ndelay(50);
++	vpu_write32(vpu_rproc, SW_RST, 0);
++
++	return 0;
++}
++
++static void mtk_vpu_rproc_kick(struct rproc *rproc, int vqid)
++{
++	struct mtk_vpu_rproc *vpu_rproc = rproc->priv;
++	struct mtk_apu_shm_ctrl *ctrl;
++	unsigned long flags;
++	u64 now;
++
++	(void)vqid;
++	atomic64_inc(&vpu_rproc->kick_count);
++
++	spin_lock_irqsave(&vpu_rproc->kick_lock, flags);
++	mtk_vpu_clks_on_locked(vpu_rproc);
++	mb(); /* Order avail->idx write before reading shm_ctrl->sleeping */
++	ctrl = READ_ONCE(vpu_rproc->shm_ctrl);
++	if (!ctrl || READ_ONCE(ctrl->magic) != APU_SHM_MAGIC ||
++	    READ_ONCE(ctrl->sleeping)) {
++		int i;
++
++		vpu_write32(vpu_rproc, CORE_CTL_XTENSA_INT, BIT(0));
++		if (ctrl && READ_ONCE(ctrl->magic) == APU_SHM_MAGIC) {
++			for (i = 0; i < 200; i++) {
++				if (!READ_ONCE(ctrl->sleeping))
++					break;
++				cpu_relax();
++			}
++			for (i = 0; i < 200 && READ_ONCE(ctrl->sleeping); i++)
++				udelay(1);
++		} else {
++			ndelay(500);
++		}
++		vpu_write32(vpu_rproc, CORE_CTL_XTENSA_INT_CLR, BIT(0));
++	}
++
++	now = ktime_get_ns();
++	WRITE_ONCE(vpu_rproc->kick_ns, now);
++	WRITE_ONCE(vpu_rproc->fast_until_ns, now + 25ULL * NSEC_PER_MSEC);
++	spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
++
++	if (READ_ONCE(dvfs_enable)) {
++		unsigned long want = mtk_vpu_target_max_hz(vpu_rproc);
++
++		mod_delayed_work(system_wq, &vpu_rproc->dvfs_work,
++				 (READ_ONCE(vpu_rproc->cur_dsp_hz) != want)
++				 ? 0 : msecs_to_jiffies(30));
++	}
++	mtk_vpu_schedule_hrtimer(vpu_rproc, 150);
++}
++
++static const struct rproc_ops mtk_vpu_rproc_ops = {
++	.prepare		= mtk_vpu_rproc_prepare,
++	.unprepare		= mtk_vpu_rproc_unprepare,
++	.start			= mtk_vpu_rproc_start,
++	.stop			= mtk_vpu_rproc_stop,
++	.kick			= mtk_vpu_rproc_kick,
++	.load			= rproc_elf_load_segments,
++	.parse_fw		= rproc_elf_load_rsc_table,
++	.find_loaded_rsc_table	= rproc_elf_find_loaded_rsc_table,
++	.sanity_check		= rproc_elf_sanity_check,
++	.get_boot_addr		= rproc_elf_get_boot_addr,
++};
++
++static irqreturn_t mtk_vpu_rproc_callback(int irq, void *data)
++{
++	struct rproc *rproc = data;
++	struct mtk_vpu_rproc *vpu_rproc = rproc->priv;
++	unsigned long flags;
++	u32 st;
++
++	spin_lock_irqsave(&vpu_rproc->kick_lock, flags);
++	mtk_vpu_clks_on_locked(vpu_rproc);
++	/* APMCU_INT (0x114 bit 0) is active-low (0 = asserted, 1 = cleared) */
++	st = vpu_read32(vpu_rproc, CORE_XTENSA_INT);
++	if (st & BIT(0)) {
++		spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
++		return IRQ_NONE;
++	}
++
++	vpu_write32(vpu_rproc, CORE_XTENSA_INT, BIT(0));
++	spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
++	WRITE_ONCE(vpu_rproc->irq_seen, true);
++	atomic64_inc(&vpu_rproc->irq_count);
++
++	return IRQ_WAKE_THREAD;
++}
++
++static irqreturn_t mtk_vpu_rproc_isr_thread(int irq, void *data)
++{
++	struct rproc *rproc = data;
++
++	rproc_vq_interrupt(rproc, 0);
++	rproc_vq_interrupt(rproc, 1);
++
++	return IRQ_HANDLED;
++}
++
++static int vpu_regs_show(struct seq_file *s, void *unused)
++{
++	struct rproc *rproc = s->private;
++	struct mtk_vpu_rproc *vpu_rproc = rproc->priv;
++	struct mtk_apu_shm_ctrl *ctrl;
++	unsigned long flags;
++	bool gated;
++	u32 sw_rst = 0, done_st = 0, core_ctrl = 0, xint = 0, cxint = 0;
++	u32 imask = 0, def0 = 0, def1 = 0, altvec = 0;
++	u32 dbg[8], xinfo[8];
++	u32 shm_magic = 0, shm_sleep = 0, shm_wakes = 0, shm_msgs = 0;
++	bool has_shm = false;
++	int i;
++
++	if (pm_runtime_get_if_in_use(vpu_rproc->dev) <= 0) {
++		seq_puts(s, "offline\n");
++		return 0;
++	}
++
++	spin_lock_irqsave(&vpu_rproc->kick_lock, flags);
++	gated = vpu_rproc->clks_gated;
++	if (!gated) {
++		sw_rst = vpu_read32(vpu_rproc, SW_RST);
++		done_st = vpu_read32(vpu_rproc, DONE_ST);
++		core_ctrl = vpu_read32(vpu_rproc, CORE_CTRL);
++		xint = vpu_read32(vpu_rproc, CORE_XTENSA_INT);
++		cxint = vpu_read32(vpu_rproc, CORE_CTL_XTENSA_INT);
++		imask = vpu_read32(vpu_rproc, CORE_INT_MASK);
++		def0 = vpu_read32(vpu_rproc, CORE_DEFAULT0);
++		def1 = vpu_read32(vpu_rproc, CORE_DEFAULT1);
++		altvec = vpu_read32(vpu_rproc, CORE_XTENSA_ALTRESETVEC);
++		for (i = 0; i < 8; i++)
++			dbg[i] = vpu_read32(vpu_rproc, CORE_DEBUG_INFO(i));
++		for (i = 0; i < 8; i++)
++			xinfo[i] = vpu_read32(vpu_rproc, CORE_XTENSA_INFO(i));
++	}
++	ctrl = vpu_rproc->shm_ctrl;
++	if (ctrl && vpu_rproc->running) {
++		shm_magic = READ_ONCE(ctrl->magic);
++		shm_sleep = READ_ONCE(ctrl->sleeping);
++		shm_wakes = READ_ONCE(ctrl->irq_wake_cnt);
++		shm_msgs = READ_ONCE(ctrl->msg_cnt);
++		has_shm = true;
++	}
++	spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
++
++	seq_printf(s, "state: %u (0=offline 1=suspended 2=running)\n", rproc->state);
++	seq_printf(s, "irq_seen=%d irq_count=%lld kick_count=%lld poll_count=%lld clks_gated=%d gate_count=%lld\n",
++		   READ_ONCE(vpu_rproc->irq_seen),
++		   (long long)atomic64_read(&vpu_rproc->irq_count),
++		   (long long)atomic64_read(&vpu_rproc->kick_count),
++		   (long long)atomic64_read(&vpu_rproc->poll_count),
++		   gated,
++		   (long long)atomic64_read(&vpu_rproc->gate_count));
++	seq_printf(s, "dsp_rate_hz=%lu if_rate_hz=%lu dvfs=%d max_cap_hz=%lu\n",
++		   vpu_rproc->dsp_clk ? clk_get_rate(vpu_rproc->dsp_clk) : READ_ONCE(vpu_rproc->cur_dsp_hz),
++		   vpu_rproc->if_clk ? clk_get_rate(vpu_rproc->if_clk) : 0UL,
++		   READ_ONCE(dvfs_enable),
++		   mtk_vpu_target_max_hz(vpu_rproc));
++	if (!gated) {
++		seq_printf(s, "SW_RST          = 0x%08x\n", sw_rst);
++		seq_printf(s, "DONE_ST         = 0x%08x (pwait=%u)\n",
++			   done_st, !!(done_st & DONE_ST_PWAITMODE));
++		seq_printf(s, "CORE_CTRL       = 0x%08x\n", core_ctrl);
++		seq_printf(s, "XTENSA_INT      = 0x%08x\n", xint);
++		seq_printf(s, "CTL_XTENSA_INT  = 0x%08x\n", cxint);
++		seq_printf(s, "INT_MASK        = 0x%08x\n", imask);
++		seq_printf(s, "AXI_DEFAULT0    = 0x%08x\n", def0);
++		seq_printf(s, "AXI_DEFAULT1    = 0x%08x\n", def1);
++		seq_printf(s, "ALTRESETVEC     = 0x%08x\n", altvec);
++		for (i = 0; i < 8; i++)
++			seq_printf(s, "DEBUG_INFO%02d    = 0x%08x\n", i, dbg[i]);
++		for (i = 0; i < 8; i++)
++			seq_printf(s, "XTENSA_INFO%02d   = 0x%08x\n", i, xinfo[i]);
++	} else {
++		seq_puts(s, "clocks gated (idle); MMIO readout skipped\n");
++	}
++	if (has_shm) {
++		seq_printf(s, "SHM_CTRL        = magic=0x%08x sleeping=%u wakes=%u msgs=%u\n",
++			   shm_magic, shm_sleep, shm_wakes, shm_msgs);
++	}
++
++	pm_runtime_put(vpu_rproc->dev);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(vpu_regs);
++
++static int __maybe_unused mtk_vpu_rproc_suspend(struct device *dev)
++{
++	struct platform_device *pdev = to_platform_device(dev);
++	struct rproc *rproc = platform_get_drvdata(pdev);
++	int ret = 0;
++
++	mutex_lock(&rproc->lock);
++	if (rproc->state != RPROC_OFFLINE)
++		ret = -EBUSY;
++	mutex_unlock(&rproc->lock);
++
++	return ret;
++}
++
++static int __maybe_unused mtk_vpu_rproc_resume(struct device *dev)
++{
++	return 0;
++}
++
++static int mtk_vpu_rproc_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct mtk_vpu_rproc *vpu_rproc;
++	struct rproc *rproc;
++	struct resource *res, *tcm_res;
++	const char *fw_name = NULL;
++	int ret;
++	u32 i;
++
++	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "ctrl");
++	if (!res)
++		res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res)
++		return -ENODEV;
++
++	if (of_property_read_string(dev->of_node, "firmware-name", &fw_name)) {
++		if ((res->start & 0x00ffffff) == 0x00180000)
++			fw_name = "mediatek/mt8183/apu0.elf";
++		else
++			fw_name = "mediatek/mt8183/apu1.elf";
++	}
++
++	rproc = rproc_alloc(dev, dev_name(dev), &mtk_vpu_rproc_ops,
++			    fw_name, sizeof(*vpu_rproc));
++	if (!rproc)
++		return -ENOMEM;
++
++	rproc->recovery_disabled = true;
++	rproc->has_iommu = false;
++	rproc->auto_boot = false;
++
++	vpu_rproc = rproc->priv;
++	vpu_rproc->rproc = rproc;
++	vpu_rproc->dev = dev;
++	vpu_rproc->core_idx = ((res->start & 0x00ffffff) == 0x00180000) ? 0 : 1;
++	vpu_rproc->ctrl_phys = res->start;
++	vpu_rproc->sram_da = (vpu_rproc->core_idx == 0) ? 0x60000000U : 0x68000000U;
++	spin_lock_init(&vpu_rproc->kick_lock);
++	INIT_WORK(&vpu_rproc->vq_work, mtk_vpu_vq_work);
++	INIT_DELAYED_WORK(&vpu_rproc->dvfs_work, mtk_vpu_dvfs_work);
++	hrtimer_setup(&vpu_rproc->poll_timer, mtk_vpu_poll_timer_cb,
++		      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++
++	platform_set_drvdata(pdev, rproc);
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
++	if (ret) {
++		ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
++		if (ret) {
++			dev_err(dev, "Failed to set DMA mask: %d\n", ret);
++			goto free_rproc;
++		}
++	}
++
++	if (!iommu_get_domain_for_dev(dev)) {
++		dev_err(dev, "Failed to get the IOMMU domain\n");
++		ret = -EPROBE_DEFER;
++		goto free_rproc;
++	}
++
++	/*
++	 * Use devm_ioremap() for the control region because ipu_core0/1 syscon
++	 * clock controller shares the same 0x1000 MMIO page (0x19180000 / 0x19280000).
++	 */
++	vpu_rproc->base = devm_ioremap(dev, res->start, resource_size(res));
++	if (!vpu_rproc->base) {
++		dev_err(dev, "Failed to map ctrl mmio\n");
++		ret = -ENOMEM;
++		goto free_rproc;
++	}
++
++	tcm_res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "tcm");
++	if (tcm_res) {
++		vpu_rproc->tcm = devm_ioremap(dev, tcm_res->start,
++					      resource_size(tcm_res));
++		if (!vpu_rproc->tcm)
++			dev_warn(dev, "Failed to map optional TCM region\n");
++	}
++
++	vpu_rproc->irq = platform_get_irq(pdev, 0);
++	if (vpu_rproc->irq < 0) {
++		ret = vpu_rproc->irq;
++		goto free_rproc;
++	}
++
++	ret = devm_request_threaded_irq(dev, vpu_rproc->irq,
++					mtk_vpu_rproc_callback,
++					mtk_vpu_rproc_isr_thread,
++					IRQF_SHARED | IRQF_ONESHOT,
++					dev_name(dev), rproc);
++	if (ret) {
++		dev_err(dev, "devm_request_threaded_irq error: %d\n", ret);
++		goto free_rproc;
++	}
++
++	vpu_rproc->conf = device_get_match_data(dev);
++	if (!vpu_rproc->conf) {
++		ret = -ENODEV;
++		goto free_rproc;
++	}
++
++	vpu_rproc->num_clks = vpu_rproc->conf->num_clks;
++	vpu_rproc->clks = devm_kcalloc(dev, vpu_rproc->num_clks,
++				       sizeof(*vpu_rproc->clks), GFP_KERNEL);
++	if (!vpu_rproc->clks) {
++		ret = -ENOMEM;
++		goto free_rproc;
++	}
++
++	for (i = 0; i < vpu_rproc->num_clks; ++i)
++		vpu_rproc->clks[i].id = vpu_rproc->conf->clk_names[i];
++
++	ret = devm_clk_bulk_get(dev, vpu_rproc->num_clks, vpu_rproc->clks);
++	if (ret) {
++		ret = dev_err_probe(dev, ret, "failed to get clocks\n");
++		goto free_rproc;
++	}
++
++	vpu_rproc->dsp_clk = devm_clk_get_optional(dev, "dsp");
++	if (IS_ERR(vpu_rproc->dsp_clk)) {
++		ret = dev_err_probe(dev, PTR_ERR(vpu_rproc->dsp_clk),
++				    "failed to get dsp clock\n");
++		goto free_rproc;
++	}
++
++	vpu_rproc->if_clk = devm_clk_get_optional(dev, "if");
++	if (IS_ERR(vpu_rproc->if_clk)) {
++		ret = dev_err_probe(dev, PTR_ERR(vpu_rproc->if_clk),
++				    "failed to get if clock\n");
++		goto free_rproc;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(mtk_vpu_opps); i++) {
++		struct clk *opp = devm_clk_get_optional(dev, mtk_vpu_opps[i].name);
++
++		if (IS_ERR(opp)) {
++			ret = dev_err_probe(dev, PTR_ERR(opp),
++					    "failed to get %s clock\n",
++					    mtk_vpu_opps[i].name);
++			goto free_rproc;
++		}
++		vpu_rproc->opp_clks[i] = opp;
++	}
++
++	ret = of_reserved_mem_device_init(dev);
++	if (ret) {
++		dev_err(dev, "device does not have specific DMA pool: %d\n", ret);
++		goto free_rproc;
++	}
++
++	devm_pm_runtime_enable(dev);
++
++	ret = rproc_add(rproc);
++	if (ret) {
++		dev_err(dev, "rproc_add failed: %d\n", ret);
++		goto free_mem;
++	}
++
++	if (rproc->dbg_dir)
++		debugfs_create_file("vpu_regs", 0400, rproc->dbg_dir,
++				    rproc, &vpu_regs_fops);
++
++	dev_info(dev, "MT8183 APU registered (fw=%s, irq=%d, poll_fallback=%d)\n",
++		 fw_name, vpu_rproc->irq, poll_fallback);
++
++	return 0;
++
++free_mem:
++	of_reserved_mem_device_release(dev);
++free_rproc:
++	rproc->domain = NULL;
++	rproc_free(rproc);
++	return ret;
++}
++
++static void mtk_vpu_rproc_remove(struct platform_device *pdev)
++{
++	struct rproc *rproc = platform_get_drvdata(pdev);
++	struct mtk_vpu_rproc *vpu_rproc = rproc->priv;
++	struct device *dev = &pdev->dev;
++
++	WRITE_ONCE(vpu_rproc->running, false);
++	hrtimer_cancel(&vpu_rproc->poll_timer);
++	cancel_work_sync(&vpu_rproc->vq_work);
++	cancel_delayed_work_sync(&vpu_rproc->dvfs_work);
++	hrtimer_cancel(&vpu_rproc->poll_timer);
++	disable_irq(vpu_rproc->irq);
++
++	rproc_del(rproc);
++	of_reserved_mem_device_release(dev);
++	rproc->domain = NULL;
++	rproc_free(rproc);
++}
++
++static const struct of_device_id mtk_vpu_rproc_of_match[] = {
++	{ .compatible = "mediatek,mt8183-apu", .data = &mt8183_conf },
++	{ /* sentinel */ },
++};
++MODULE_DEVICE_TABLE(of, mtk_vpu_rproc_of_match);
++
++static const struct dev_pm_ops mtk_vpu_rproc_pm_ops = {
++	SET_SYSTEM_SLEEP_PM_OPS(mtk_vpu_rproc_suspend, mtk_vpu_rproc_resume)
++};
++
++static ssize_t dsp_freq_hz_show(struct device *dev,
++				struct device_attribute *attr, char *buf)
++{
++	struct rproc *rproc = dev_get_drvdata(dev);
++	struct mtk_vpu_rproc *vpu_rproc = rproc->priv;
++	unsigned long hz = vpu_rproc->dsp_clk ? clk_get_rate(vpu_rproc->dsp_clk)
++					      : READ_ONCE(vpu_rproc->cur_dsp_hz);
++
++	return sysfs_emit(buf, "%lu\n", hz);
++}
++
++static ssize_t dsp_freq_hz_store(struct device *dev,
++				 struct device_attribute *attr,
++				 const char *buf, size_t count)
++{
++	struct rproc *rproc = dev_get_drvdata(dev);
++	struct mtk_vpu_rproc *vpu_rproc = rproc->priv;
++	unsigned long hz;
++	int ret;
++
++	ret = kstrtoul(buf, 0, &hz);
++	if (ret)
++		return ret;
++
++	WRITE_ONCE(vpu_rproc->cap_dsp_hz, hz ? clamp_t(unsigned long, hz, 26000000UL, 525000000UL) : 0);
++	if (READ_ONCE(vpu_rproc->running))
++		mtk_vpu_set_opp_hz(vpu_rproc, mtk_vpu_target_max_hz(vpu_rproc), true);
++
++	return count;
++}
++static DEVICE_ATTR_RW(dsp_freq_hz);
++
++static struct attribute *mtk_vpu_attrs[] = {
++	&dev_attr_dsp_freq_hz.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(mtk_vpu);
++
++static struct platform_driver mtk_vpu_rproc_driver = {
++	.probe = mtk_vpu_rproc_probe,
++	.remove = mtk_vpu_rproc_remove,
++	.driver = {
++		.name = "mtk_apu-rproc",
++		.pm = &mtk_vpu_rproc_pm_ops,
++		.dev_groups = mtk_vpu_groups,
++		.of_match_table = mtk_vpu_rproc_of_match,
++	},
++};
++module_platform_driver(mtk_vpu_rproc_driver);
++
++MODULE_LICENSE("GPL");
++MODULE_AUTHOR("Alexandre Bailon");
++MODULE_DESCRIPTION("MediaTek MT8183 APU Remote Processor control driver");

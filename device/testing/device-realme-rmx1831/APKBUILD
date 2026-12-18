@@ -3,7 +3,7 @@ maintainer=""
 pkgname=device-realme-rmx1831
 pkgdesc="Realme U1"
 pkgver=1
-pkgrel=26
+pkgrel=32
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -11,6 +11,8 @@ options="!check !archcheck"
 depends="
 	alsa-utils
 	firmware-realme-rmx1831
+	gpsd
+	gpsd-clients
 	libadwaita
 	linux-firmware-mediatek
 	linux-postmarketos-mediatek-mt6771
@@ -18,26 +20,48 @@ depends="
 	postmarketos-base
 	pulseaudio-utils
 	py3-gobject3
+	py3-numpy
+	python3
 	reboot-mode
+	tzdata
 	wireless-regdb
 "
-makedepends="devicepkg-dev"
+makedepends="devicepkg-dev libdrm-dev"
 subpackages="$pkgname-openrc"
 source="
 	91-realme-rmx1831-audio.rules
 	92-realme-rmx1831-otg.rules
 	93-realme-rmx1831-consys.rules
 	HiFi.conf
+	apu_cmd.h
+	apu_drm.h
+	bench_nn.py
 	deviceinfo
+	ephem.py
 	fmradio-app
 	fmradio.c
 	fmradio.desktop
 	fmradio.svg
+	fwextract.py
+	fwload.py
+	gps-status
+	gpscfg.py
 	kernel-cmdline.conf
 	mt6771_mt6358_tfa9890.conf
+	mtk-apu-ctl
+	mtk-apu-test.c
+	mtk-apu.initd
 	mtk-wifi.initd
+	mtk_apu.py
+	mtk_apu_user.c
+	mtk_apu_user.h
+	navmsg.py
+	ogps.py
+	opengps.initd
 	otgpower
 	plasmamobilerc
+	pvt.py
+	stpgps.py
 	wmt_loader.c
 "
 
@@ -47,6 +71,13 @@ build() {
 		"$srcdir"/wmt_loader.c -o "$srcdir"/wmt_loader
 	${CC:-gcc} $CFLAGS $LDFLAGS -O2 -Wall -Wextra \
 		"$srcdir"/fmradio.c -o "$srcdir"/fmradio
+	${CC:-gcc} $CFLAGS $LDFLAGS -O2 -Wall -Wextra -fPIC -D_GNU_SOURCE \
+		-I/usr/include/libdrm -I"$srcdir" -shared \
+		"$srcdir"/mtk_apu_user.c -o "$srcdir"/libmtk_apu.so -lpthread
+	${CC:-gcc} $CFLAGS $LDFLAGS -O2 -Wall -Wextra -D_GNU_SOURCE \
+		-I/usr/include/libdrm -I"$srcdir" \
+		"$srcdir"/mtk-apu-test.c -o "$srcdir"/mtk-apu-test \
+		-L"$srcdir" -lmtk_apu -lpthread -lm
 }
 
 package() {
@@ -61,6 +92,22 @@ package() {
 	install -Dm755 "$srcdir"/otgpower "$pkgdir"/usr/bin/otgpower
 	install -Dm644 "$srcdir"/plasmamobilerc \
 		"$pkgdir"/etc/xdg/plasmamobilerc
+	install -Dm755 "$srcdir"/ogps.py "$pkgdir"/usr/lib/opengps/ogps.py
+	install -Dm755 "$srcdir"/fwload.py "$pkgdir"/usr/lib/opengps/fwload.py
+	install -Dm755 "$srcdir"/fwextract.py "$pkgdir"/usr/lib/opengps/fwextract.py
+	install -Dm644 "$srcdir"/ephem.py "$pkgdir"/usr/lib/opengps/ephem.py
+	install -Dm644 "$srcdir"/gpscfg.py "$pkgdir"/usr/lib/opengps/gpscfg.py
+	install -Dm644 "$srcdir"/navmsg.py "$pkgdir"/usr/lib/opengps/navmsg.py
+	install -Dm644 "$srcdir"/pvt.py "$pkgdir"/usr/lib/opengps/pvt.py
+	install -Dm644 "$srcdir"/stpgps.py "$pkgdir"/usr/lib/opengps/stpgps.py
+	ln -s ../lib/opengps/ogps.py "$pkgdir"/usr/bin/opengps
+	install -Dm755 "$srcdir"/gps-status "$pkgdir"/usr/bin/gps-status
+	install -Dm755 "$srcdir"/libmtk_apu.so "$pkgdir"/usr/lib/libmtk_apu.so
+	install -Dm755 "$srcdir"/mtk-apu-test "$pkgdir"/usr/bin/mtk-apu-test
+	install -Dm755 "$srcdir"/mtk-apu-ctl "$pkgdir"/usr/bin/mtk-apu-ctl
+	install -Dm644 "$srcdir"/mtk_apu.py "$pkgdir"/usr/lib/apu/mtk_apu.py
+	install -Dm755 "$srcdir"/bench_nn.py "$pkgdir"/usr/lib/apu/bench_nn.py
+	ln -s ../libmtk_apu.so "$pkgdir"/usr/lib/apu/libmtk_apu.so
 	install -Dm644 "$srcdir"/91-realme-rmx1831-audio.rules \
 		"$pkgdir"/etc/udev/rules.d/91-realme-rmx1831-audio.rules
 	install -Dm644 "$srcdir"/92-realme-rmx1831-otg.rules \
@@ -81,9 +128,11 @@ package() {
 openrc() {
 	install_if="$pkgname=$pkgver-r$pkgrel openrc"
 	install="$subpkgname.post-install $subpkgname.post-upgrade"
-	depends="openrc"
+	depends="openrc gpsd-openrc"
 
 	install -Dm755 "$srcdir"/mtk-wifi.initd "$subpkgdir"/etc/init.d/mtk-wifi
+	install -Dm755 "$srcdir"/mtk-apu.initd "$subpkgdir"/etc/init.d/mtk-apu
+	install -Dm755 "$srcdir"/opengps.initd "$subpkgdir"/etc/init.d/opengps
 }
 
 sha512sums="
@@ -91,15 +140,34 @@ sha512sums="
 9bf8ca4d724b0294759b6c15f341307eb3f454e2a876cbed7cb9ced5bc735c455d157fd76d5dee7ebbfc0166cd23b3fd48d0804ea3ccfa1eb15ccfe2f3c60cda  92-realme-rmx1831-otg.rules
 d50c9456a3532aff3cc6c757944807f310b8f30bc08375dd88bf40fc8891c5d3916a74b94ceb34dbe89d773ad1ebf12891dfa116a5fdd3542cab37587401b044  93-realme-rmx1831-consys.rules
 ce6a8779aff2aac6278a3e3e5cbc5e65d36c099f060781c49b57a1b927d8c60444e89c59004a8d0ef1fb9a6f9ce8bb52b2c35b02c03ef7875aa7a3117138f74d  HiFi.conf
+b5183d0fb42ffb4cbe4796655b69f43a1d3f919bde5d3d5c706fbaf42e4ce0deba16ed175b8d8badb4bb6373afd79452778c97b2991e507bb3afa9a5c731e8d8  apu_cmd.h
+b399f5f0bbf0fbd8c10ba711c87032df88374faf3e29b324cd79d8e2d05c655a1c0b2a07040210f9a3535a0cdb698baea336860d4f177ee46a8d011dfb076640  apu_drm.h
+976824703a08285f55913adb8c0003e56c1dcee78d43ceb99885693d6ba7f95290304019d18564feaa993b34e38230376c270b14761af2e843fa1dd007acec89  bench_nn.py
 4c38c13429679a23e5a05eee72d73be25af0a40aa8f79a85f7df545d12bb702db050db20375fd7aa1cd012a255d247852005a869aeef3791ee5f946a14aabfaa  deviceinfo
+b9806e0e9247056a4f113e661533f797150d4b6e0c20d989b1d45cb677cd79d443140971a8ec3d281d709876c6c7b7fa7a1499fb1dec1de71bfc0745cf87947d  ephem.py
 0a8b2ed0150fb82be222321522fc45a3f298eb34fe19811161df80703f218afff2baf20fe90e8b397fc7b2b79f9757ec48a77f9b27b4ede6c715caae28e8ab8d  fmradio-app
 613e9efcc165071f2f47946f577864a1a74c78fc955b341c05718c7ca7274ae346ad6fbe02c7ee93c16937d8275df595c5c1138fdb6a9fdf40cd4ea2f1464867  fmradio.c
 1533e0b9590ba05ed955962cad7d60fae395f1a6ce29082129dee0af25144b3827f75b379fcf8caf1200bc67b049e624be4d9e26ddef88872fc9c70854e4e4a2  fmradio.desktop
 4bb84483e60a0ba3791800953fe5860d6ded0eee86e2d863a224cb67ca4924a6c8c48fb1d920052155757fa231fa7c4dff28e7178dcd0d40ab3d007c816fad21  fmradio.svg
+515183cc80a60c425c9ce78f5d89a25df9d9cc084d5a73fbf43c3ceff14775d75060c25b8366413713e85ad77fd9abfe06b55c945d1c63435820dd17762c1ec8  fwextract.py
+cd1a8ef34af51016c0322387d132210eac327c8d344af961ad9ec7cac56da5a8de99032f6430cc1727244bb44db3b97350baa56d2718e39dc7aa5ee65242cde7  fwload.py
+bb351a36ba31e75f7f441b71ff7a77b0ab0fc704a2e167aef6357d88fd6ae5a2523cca2870abf89d4fd9027ff895b34d8a1d7d5ed2609817045c1e8cf221b336  gps-status
+a9eb24a14ece228ecaeb45f20df58c93f3f655796b5086a0cbf2be626939ba4f61d6917d43a16b727c11503a785ab66b6cba2ea1654291a16c1eaaaa42778f69  gpscfg.py
 8b9a1a3f2bbb1ba8e9edae4686e0341e4cd34dc5f389513a475927541fd04b440cf45ea904b7d2f28e0fb306a5277ff712db43405658b7c1ddfcfe80588d9b7e  kernel-cmdline.conf
 d779de1f6fb8d63c999a9231477acaec646dda24e2aa0915afb1f88588015bfa71ba716790d841e877bd1384da736d585d87b8332192d3a1e617363d53f61056  mt6771_mt6358_tfa9890.conf
+b407620d09993819718f0e5b1f60ae1e880673945f5595b4981f448fc3482fa4f1358230aa6e0372f5a5da23a940f707c539ae90d87ee195e61b24a080d7e904  mtk-apu-ctl
+c7f7106fb1c90ec6081ae24de7ef24901a55e6f2a529811be84f7d32a1bb41d6de9581efc19af2b9c31cd5864056ffe7688518c1b37904434d476245479eb15f  mtk-apu-test.c
+4150aae33e3416f1e3b383f6367fd315322b2809e39cbac7ae227302dd05652caef406b8facab7109c4c4a6355d45c0f41f4b24110ae9136c731a2cf3307582b  mtk-apu.initd
 e476cfb106e271c3e8eb659b779636cb23ecb04da0d96362f3d79a9c8d195537ea19920345cbd1dbc5071ebb3551caade5e236fd0aefafeab10e34d841957005  mtk-wifi.initd
+8fea45a2bb06e052003a885a43c2d8310f3f24c27b50c6c3a6da8934d5658186459d7e6d8154ffb33da06b4fda0e9b4249795ab395ab703d8584510d88ed8327  mtk_apu.py
+2806560189f098179ed756e1931df37d1a0f8eb87195d44f27e30b74a6de7941b312149f85376a3021fbba04d365991de8b56bf1d5e27b8ddd5942536eaafb1c  mtk_apu_user.c
+0cc5e9f890a1b1e4cb7384522b17986b69705200cc43c0b3c1b4b006ca2fb5b2671d6223647e4297236085b6231fd1e5b1dc43eeddb785073fb6fb2b8a5b4a6a  mtk_apu_user.h
+57e52e9b3611c07f28e698be29ab709f1d989f8162e8e5e55e51b77ea58b45610d6b39a9381fef15adb60ab53dbaf400a3c510cf88c08877ebc41e72f78a1968  navmsg.py
+a44f2f5f2110a0cee22926a093fbc80ddd58e261367c114647578019607cd0ae2b6587c7a6cfc5a93267efea4fea9273d68d327bac1c0f36fff3b17db5cb43e6  ogps.py
+96963c68b7ff351f6c76c181f13efdd5c2015d18e00ce95b35d75ade2a4dd69cf9d6e828220fbcaa44b8f7a1129dbb0afcd08a3e67353d6aff52fedcdf3797e7  opengps.initd
 f2f2ce72bde8c136efb050827d49b832e0624801eb27716ad958b68114b174c18599897cc500a77e9c5b5bcc47cf59a04402ca70206512d12cb9c4d3b79ea576  otgpower
 58a9aed14a96d447e00f47f8b206344fcfa918247b255510342771886b52291ce9449c72cd7ee373cc3a78a14489b71e3119fc549a2d2339e12dec84e9a81708  plasmamobilerc
+bc8d38a8a20ac335b21ee2c01fe7a8343ebe581b17be697844f0f7d7e08fb8d9c8f78bc76dea1e01e436b93a3047570c5803a4b2aedd40d8fb5e2b749c69fe07  pvt.py
+617df6229885ed13f7cc75740deb2b667199866a6749e3d14bba32f46c531d0b68a25de4d2919a2ba7d130089728036012c219d44a9e465a436a6712e385bbac  stpgps.py
 744b9043234a9d40c67dda81b286c5c0deb27b40f796ae5c7f3f5fb9e93ff6655c8a86fa41ea8c89539508e82f95721c4d07509a797a933276eb3023c0da31d7  wmt_loader.c
 "

@@ -1,7 +1,7 @@
 # Maintainer: Altaf <altaf@postmarketos.org>
 pkgname=firmware-realme-rmx1831
 pkgver=1
-pkgrel=1
+pkgrel=6
 pkgdesc="Firmware for Realme U1 (RMX1831)"
 url="https://postmarketos.org"
 arch="aarch64"
@@ -26,9 +26,11 @@ package() {
 		mt6771_wifi_custom.bin \
 		mt6771_wifi_nvram.bin \
 		-t "$pkgdir/$_fwdir"
+	install -Dm644 mt6771_gps.bin -t "$pkgdir/$_fwdir/mediatek"
+	install -Dm644 apu0.elf apu1.elf -t "$pkgdir/$_fwdir/mediatek/mt8183"
 	install -Dm644 tp/18611/*.img -t "$pkgdir/$_fwdir/tp/18611"
 }
 
 sha512sums="
-1dd2129a5dc29f73557770c5d6d3564351fb945f44fc5c0a196a93d8c0bec95798c16f5cb6cea7a17357f1312f62ae523c4ef0ef00fcfbfffdffb36c6fce4883  firmware-realme-rmx1831-1.tar.gz
+c024ff60e4908260ec9c9824a9f4dd9235e6d5df5d366bc493fa36c81d3e03cb91bc322687cf98c8857bdaaabf41ba00f651325c539e17b99385b114a7687ce2  firmware-realme-rmx1831-1.tar.gz
 "

@@ -1,0 +1,34 @@
+#!/sbin/openrc-run
+
+name="opengps"
+description="Open-source GPS engine for MediaTek MT6771 CONSYS GPS core"
+command="/usr/bin/python3"
+command_args="/usr/lib/opengps/ogps.py --download --glonass --pty /run/opengps/gps0 --state /var/lib/opengps/last.json --ephcache /var/lib/opengps/ephemeris.json"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/opengps.log"
+error_log="/var/log/opengps.log"
+
+depend() {
+	need mtk-wifi
+	after net time-sync chronyd ntpd
+	before gpsd
+}
+
+start_pre() {
+	checkpath -d -m 0755 /run/opengps /var/lib/opengps
+}
+
+start_post() {
+	i=0
+	while [ "$i" -lt 15 ] && [ ! -e /run/opengps/gps0 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ -e /run/opengps/gps0 ] && command -v gpsdctl >/dev/null 2>&1 && \
+			rc-service gpsd status >/dev/null 2>&1; then
+		gpsdctl remove /run/opengps/gps0 >/dev/null 2>&1 || true
+		gpsdctl add /run/opengps/gps0 >/dev/null 2>&1 || true
+	fi
+	return 0
+}

@@ -1,0 +1,121 @@
+#!/usr/bin/python3
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+
+STATUS_FILE = "/run/opengps/status.json"
+PTY_LINK = "/run/opengps/gps0"
+
+STATE_NAMES = {
+    0: "idle",
+    14: "acq-search",
+    15: "acq-coarse",
+    16: "acq-fine",
+    17: "acq-pull",
+    18: "pull-in",
+    21: "freq-pull",
+    25: "code-pull",
+    32: "bit-sync",
+    64: "LOCKED",
+}
+
+
+def pid_running(pidfile):
+    try:
+        pid = int(open(pidfile).read().strip())
+        os.kill(pid, 0)
+        return pid
+    except PermissionError:
+        return pid
+    except (OSError, ValueError):
+        return None
+
+
+def state_label(st):
+    return STATE_NAMES.get(st, f"state-{st}")
+
+
+def render(once=False):
+    now = time.strftime("%H:%M:%S")
+    ogps_pid = pid_running("/run/opengps.pid")
+    gpsd_pid = pid_running("/var/run/gpsd.pid")
+    pty_target = os.readlink(PTY_LINK) if os.path.islink(PTY_LINK) else "missing"
+
+    lines = [
+        f"=== Realme U1 (RMX1831) Live GPS Status ===  [{now}]",
+        f"Services : opengps={'UP (pid ' + str(ogps_pid) + ')' if ogps_pid else 'DOWN'}  "
+        f"gpsd={'UP (pid ' + str(gpsd_pid) + ')' if gpsd_pid else 'DOWN'}  "
+        f"pty={PTY_LINK} -> {pty_target}",
+    ]
+
+    try:
+        st = json.load(open(STATUS_FILE))
+        age = max(0.0, time.time() - st.get("ts", 0))
+        fresh = f"{age:.1f}s ago" if age < 3 else f"STALE ({age:.0f}s ago)"
+        lines.append(
+            f"Engine   : mode={st.get('mode', '?').upper()}  epoch={st.get('epoch', 0)}  "
+            f"locked={st.get('locked', 0)}  clock_ok={st.get('clock_ok')}  "
+            f"eph={st.get('eph_gps', 0)} GPS  c0={st.get('c0', 0)} Hz  updated={fresh}"
+        )
+        fix = st.get("fix")
+        if fix:
+            lines.append(
+                f"Fix      : {fix['lat']:.6f}, {fix['lon']:.6f}  alt={fix['alt']:.1f} m  "
+                f"(total fixes={st.get('fixes', 0)})"
+            )
+        else:
+            lines.append("Fix      : NO FIX YET (move outdoors or near window for cold fix)")
+
+        chans = st.get("chans") or []
+        lines.append("")
+        lines.append(f"Channels ({len(chans)} active this epoch):")
+        lines.append("  SYS  SV   CH  C/N0 (dB-Hz)                DOPPLER     STATE")
+        lines.append("  ---  ---  --  --------------------------  ----------  ----------")
+        if not chans:
+            lines.append("  (no FE29 channel reports in last epoch)")
+        else:
+            for c in chans:
+                sys_name = "GPS" if c["sys"] == 1 else ("GLO" if c["sys"] == 0x10 else hex(c["sys"]))
+                sv_str = f"G{c['sv']:02d}" if c["sys"] == 1 else f"R{c['sv']-8:+03d}"
+                cn0 = int(c.get("cn0", 0))
+                bars = "#" * min(20, max(0, cn0 // 2))
+                bar_str = f"{cn0:2d} [{bars:<20}]"
+                dop = f"{c.get('dop', 0):+6d} Hz"
+                st_str = state_label(c.get("state", 0))
+                lines.append(f"  {sys_name}  {sv_str}  {c.get('ch', 0):2d}  {bar_str}  {dop:>10}  {st_str}")
+    except FileNotFoundError:
+        lines.append(f"Status   : waiting for {STATUS_FILE} ...")
+    except Exception as ex:
+        lines.append(f"Status   : error reading {STATUS_FILE}: {ex}")
+
+    if not once:
+        lines.append("")
+        lines.append("Press Ctrl+C to exit.")
+    return "\n".join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Live MT6771 opengps status monitor")
+    ap.add_argument("-1", "--once", action="store_true", help="print one snapshot and exit")
+    ap.add_argument("-n", "--interval", type=float, default=1.0, help="refresh interval in seconds")
+    args = ap.parse_args()
+
+    if args.once or not sys.stdout.isatty():
+        print(render(once=True))
+        return
+
+    try:
+        while True:
+            out = render(once=False)
+            sys.stdout.write("\033[H\033[J" + out + "\n")
+            sys.stdout.flush()
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        print()
+
+
+if __name__ == "__main__":
+    main()

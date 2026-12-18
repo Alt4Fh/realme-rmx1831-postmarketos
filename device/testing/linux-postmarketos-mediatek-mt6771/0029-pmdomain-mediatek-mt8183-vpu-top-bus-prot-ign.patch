@@ -1,0 +1,26 @@
+From: Realme U1 Mainline Port <local@rmx1831>
+Subject: [PATCH] pmdomain: mediatek: mt8183: ignore ISP/CAM ack bits on vpu_top
+
+Split BIT(8)|BIT(9) out as BUS_PROT_WR_IGN in MT8183_POWER_DOMAIN_VPU_TOP
+so powering on a VPU core without both ISP and CAM active does not time out.
+---
+diff --git a/drivers/pmdomain/mediatek/mt8183-pm-domains.h b/drivers/pmdomain/mediatek/mt8183-pm-domains.h
+--- a/drivers/pmdomain/mediatek/mt8183-pm-domains.h
++++ b/drivers/pmdomain/mediatek/mt8183-pm-domains.h
+@@ -226,10 +226,15 @@
+ 		.sram_pdn_ack_bits = GENMASK(12, 12),
+ 		.bp_cfg = {
+ 			BUS_PROT_WR(INFRA,
+-				    MT8183_TOP_AXI_PROT_EN_MM_VPU_TOP,
++				    BIT(6) | BIT(7) | BIT(12),
+ 				    MT8183_TOP_AXI_PROT_EN_MM_SET,
+ 				    MT8183_TOP_AXI_PROT_EN_MM_CLR,
+ 				    MT8183_TOP_AXI_PROT_EN_MM_STA1),
++			BUS_PROT_WR_IGN(INFRA,
++					BIT(8) | BIT(9),
++					MT8183_TOP_AXI_PROT_EN_MM_SET,
++					MT8183_TOP_AXI_PROT_EN_MM_CLR,
++					MT8183_TOP_AXI_PROT_EN_MM_STA1),
+ 			BUS_PROT_WR(INFRA,
+ 				    MT8183_TOP_AXI_PROT_EN_VPU_TOP,
+ 				    MT8183_TOP_AXI_PROT_EN_SET,

@@ -1,14 +1,14 @@
 # Realme U1 (realme-rmx1831) — Mainline Linux & postmarketOS Port
 
-postmarketOS device, firmware, and mainline Linux (`7.3-rc3`, `linux-postmarketos-mediatek-mt6771` `r64`) port packages for the **Realme U1 (`RMX1831`, MediaTek MT6771 Helio P70 + MT6358 PMIC)**.
+postmarketOS device, firmware, and mainline Linux (`7.3-rc3`, `linux-postmarketos-mediatek-mt6771` `r70`) port packages for the **Realme U1 (`RMX1831`, MediaTek MT6771 Helio P70 + MT6358 PMIC)**.
 
 ## Contents
 
 Structured to overlay directly onto a `pmaports` tree:
 
-- `device/testing/device-realme-rmx1831/` — Device package (`deviceinfo`, `kernel-cmdline.conf`, `mtk-wifi.initd`, `wmt_loader.c`, `fmradio.c`, `fmradio-app` + `fmradio.desktop`, `otgpower` + udev rule, `93-realme-rmx1831-consys.rules`, `plasmamobilerc` notch/cutout spacing, ALSA UCM2 profile `mt6771_mt6358_tfa9890` + `HiFi.conf`, and audio udev rule)
-- `device/testing/firmware-realme-rmx1831/` — Wi-Fi / BT / FM (`MT6631` patches & `fm_cust.cfg`) / GPS (`MNL.bin`) CONSYS & Himax HX83112A touchscreen firmware bundle (`r1`)
-- `device/testing/linux-postmarketos-mediatek-mt6771/` — Mainline `7.3_rc3-r64` kernel `APKBUILD`, `config-postmarketos-mediatek-mt6771.aarch64`, `mtk-consys-7.3.tar.gz`, and patch series (`0001`–`0025`)
+- `device/testing/device-realme-rmx1831/` — Device package (`deviceinfo`, `kernel-cmdline.conf`, `mtk-wifi.initd`, `wmt_loader.c`, `fmradio.c`, `fmradio-app` + `fmradio.desktop`, `otgpower` + udev rule, `93-realme-rmx1831-consys.rules`, `plasmamobilerc` notch/cutout spacing, ALSA UCM2 profile `mt6771_mt6358_tfa9890` + `HiFi.conf`, audio udev rule, `opengps` + `opengps.initd` + `/usr/bin/gps-status`, and `libmtk_apu.so` + `mtk-apu-test` + `mtk-apu-ctl` + `mtk-apu.initd` + `mtk_apu.py`/`bench_nn.py` in `/usr/lib/apu/`)
+- `device/testing/firmware-realme-rmx1831/` — Wi-Fi / BT / FM (`MT6631` patches & `fm_cust.cfg`) / GPS (`mt6771_gps.bin` `B178` DSP firmware, `MNL.bin`) / APU (`apu0.elf`, `apu1.elf` open-source Xtensa VP6 firmware) CONSYS & Himax HX83112A touchscreen firmware bundle (`r6`)
+- `device/testing/linux-postmarketos-mediatek-mt6771/` — Mainline `7.3_rc3-r70` kernel `APKBUILD`, `config-postmarketos-mediatek-mt6771.aarch64`, `mtk-consys-7.3.tar.gz`, and patch series (`0001`–`0029`, excluding `0008`)
 
 ## Hardware Support Status (Mainline 7.3-rc3)
 
@@ -22,14 +22,17 @@ Verified on `realme-rmx1831`:
 - **Connectivity & FM Radio:** Wi-Fi (`wlan0`), Bluetooth, and `MT6631` FM Radio (`fmradio_drv` -> `/dev/fm`, `FM_IOCTL_SOFT_MUTE_TUNE` seek/scan, and `CONNSYS_I2S` + 2ch ASRC AFE audio via `0025`, plus `/usr/bin/fmradio` and **FM Radio** GTK4/Libadwaita app `/usr/bin/fmradio-app`) via `mtk-consys-7.3` + `wmt_loader`
 - **Sensors & Media:** Accelerometer (`LIS2HH12` SPI), magnetometer (`AK09918`), proximity + ALS (`STK3332` + `TSL2540` via `0015` + `0017`), hardware JPEG/MDP3/H.264 video encode & decode (`mtk-jpeg-enc`, `mtk-mdp3`, `mtk-vcodec-enc` via `0023`, `mtk-vcodec-dec` via `0024`)
 - **Haptics, Flash & USB OTG:** MT6358 vibrator (`regulator-haptic`), `LM3642`/`AW3642` torch & flash LED (`0019`), dual-role USB OTG with `otgpower` VBUS toggle (`0020`, `device-realme-rmx1831` `r24`)
+- **APU / NPU (Dual-Core Vision P6 DSPs):** Open-source Xtensa LX7 firmware (`apu0.elf`/`apu1.elf` with `WAITI 0` idle sleep, L1 I-Cache, TCM ping-pong, and quantized `CONV2D_I8`/`DWCONV2D_I8`/`GEMM_I8`/`AVGPOOL_I8`/`MAXPOOL_I8`/`ADD_I8`/`LUT_I8` `EXEC_GRAPH` operators), `mtk_apu_rproc` (`0026`, automatic idle clock-gating + `clk_set_parent` OPP DVFS across `525/450/416/364/312/208` MHz), `drm_apu`/`drm_mtk_apu` (`/dev/dri/renderD129` via `0027`, `0028`, `0029`, on-demand `rproc_boot`/`rproc_shutdown` `autosuspend_ms`), `mtk-apu.initd` (`mtk-apu-ctl`), `libmtk_apu.so`, `mtk-apu-test`, and `mtk_apu.py`/`bench_nn.py` (`Tinnci/mt8183-apu` port — keep for local/personal builds per upstream AI policy)
 
 ## Not Working
 
 - **Cellular Modem (Calls, SMS, Mobile Data):** No mainline MT6771 CCCI modem IPC driver or device tree support (`ModemManager` fails with no modem detected).
 - **Cameras (Rear & Front):** No MT6771 camera ISP (`seninf`/`cam`) or image sensor drivers/DT nodes enabled (`/dev/video0`–`/dev/video3` are only JPEG, MDP3, and video codec M2M devices).
 - **Fingerprint Reader (`fpc1020`):** Not wired in mainline device tree or supported in userspace.
-- **GPS (Partial / Userspace-Blocked):** Kernel drivers (`gps_drv` -> `/dev/stpgps`, `/dev/gps_emi`), `GPIO169` LNA pinctrl (`0003`), and `MNL.bin` firmware are loaded and CONSYS GPS powers up over WMT, but `MT6771` GNSS DSP produces no standalone NMEA output without MediaTek's proprietary 32-bit Android Bionic `mnld` (`libmnl.so`) userspace daemon.
-- **MediaTek APU (VPU / MDLA AI Accelerator):** No upstream Linux driver or device tree support for MT6771 APU.
+- **GPS (Partial / No Fix Yet — TODO):**
+  - Open-source `opengps-mtk` engine (`ogps.py`, `opengps.initd`, `gpsd`, `/usr/bin/gps-status`) + `mt6771_gps.bin` (`MT6771_DSP_0064_B178`, `61440` bytes) replaced proprietary `mnld`/`libmnl.so`.
+  - Working: `/dev/gps_emi` `ioctl(1)` + `/dev/stpgps` (`O_NONBLOCK`) firmware upload (`44` chunks), `GPIO169` LNA pin active high, IGS broadcast ephemeris download, and `FE29` GPS/GLONASS channel tracking up to `bit-sync` (`state=32`, indoor `C/N0` `14–27 dB-Hz`).
+  - **Fix later (TODO):** Satellites remain at `locked=0` (do not advance from `state=32` `bit-sync` to `state=64` `LOCKED`, so `gpsd` receives no NMEA fix). Needs follow-up on: (1) open-sky / outdoor `C/N0 >= 28 dB-Hz` testing, (2) removing/tuning the 3-second Doppler bin reset (`epochs % 3 == 0` in `ogps.py` which aborts channels at `bit-sync`), and (3) verifying MT6771 `FE08`/`FE01`/`FE10` clock and RF config parameters vs MT6755 defaults.
 
 ## Usage with pmbootstrap / pmaports
 

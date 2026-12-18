@@ -1,2 +1,9 @@
 #!/bin/sh
 rc-update add mtk-wifi default
+rc-update add mtk-apu default
+rc-update add opengps default
+rc-update add gpsd default
+if [ -f /etc/conf.d/gpsd ]; then
+	sed -i 's|^DEVICES=""|DEVICES="/run/opengps/gps0"|' /etc/conf.d/gpsd
+	sed -i 's|^GPSD_OPTIONS=""|GPSD_OPTIONS="-n"|' /etc/conf.d/gpsd
+fi

@@ -1,0 +1,121 @@
+#!/bin/sh
+set -eu
+
+find_node() {
+	target="$1"
+	for r in /sys/class/remoteproc/remoteproc*; do
+		[ -r "$r/name" ] || continue
+		if [ "$(cat "$r/name")" = "$target" ]; then
+			echo "$r"
+			return 0
+		fi
+	done
+	return 1
+}
+
+do_start() {
+	modprobe mtk_apu_rproc 2>/dev/null || true
+	modprobe drm_mtk_apu 2>/dev/null || true
+	[ -f /lib/firmware/mediatek/mt8183/apu0.elf ] || { echo "Missing apu0.elf" >&2; exit 1; }
+	[ -f /lib/firmware/mediatek/mt8183/apu1.elf ] || { echo "Missing apu1.elf" >&2; exit 1; }
+
+	r0=""
+	r1=""
+	i=0
+	while [ "$i" -lt 30 ]; do
+		r0=$(find_node "19180000.apu" || true)
+		r1=$(find_node "19280000.apu" || true)
+		[ -n "$r0" ] && [ -n "$r1" ] && break
+		sleep 0.5
+		i=$((i + 1))
+	done
+	[ -n "$r0" ] && [ -n "$r1" ] || { echo "Timed out waiting for APU remoteproc nodes" >&2; exit 1; }
+
+	wait_render_node
+}
+
+do_wake() {
+	do_start
+	for target in 19180000.apu 19280000.apu; do
+		r=$(find_node "$target" || true)
+		[ -n "$r" ] || continue
+		attempt=0
+		while [ "$attempt" -lt 3 ]; do
+			st=$(cat "$r/state")
+			if [ "$st" = "running" ]; then
+				break
+			fi
+			if [ "$st" = "offline" ]; then
+				echo start > "$r/state" || true
+			fi
+			st=$(cat "$r/state")
+			if [ "$st" = "running" ]; then
+				break
+			fi
+			attempt=$((attempt + 1))
+			sleep 1
+		done
+	done
+	wait_ready
+}
+
+wait_render_node() {
+	i=0
+	while [ "$i" -lt 40 ]; do
+		for d in /sys/class/drm/renderD*/device/driver; do
+			[ -L "$d" ] || continue
+			case "$(readlink "$d")" in
+				*apu*|*mtk_apu*)
+					return 0
+					;;
+			esac
+		done
+		sleep 0.25
+		i=$((i + 1))
+	done
+	echo "Timed out waiting for drm_apu render node" >&2
+	exit 1
+}
+
+wait_ready() {
+	wait_render_node
+	j=0
+	while [ "$j" -lt 20 ]; do
+		if ls /sys/bus/rpmsg/devices/*apu* >/dev/null 2>&1; then
+			break
+		fi
+		sleep 0.25
+		j=$((j + 1))
+	done
+}
+
+do_stop() {
+	for target in 19180000.apu 19280000.apu; do
+		r=$(find_node "$target" || true)
+		[ -n "$r" ] || continue
+		if [ "$(cat "$r/state")" = "running" ]; then
+			echo stop > "$r/state" || true
+		fi
+	done
+}
+
+do_status() {
+	for target in 19180000.apu 19280000.apu; do
+		r=$(find_node "$target" || true)
+		if [ -n "$r" ]; then
+			st=$(cat "$r/state" 2>/dev/null || echo unknown)
+			hz=$(cat "/sys/bus/platform/devices/$target/dsp_freq_hz" 2>/dev/null || echo "n/a")
+			echo "$target: state=$st dsp_freq_hz=$hz"
+		else
+			echo "$target: not registered"
+		fi
+	done
+}
+
+case "${1:-start}" in
+	start)  do_start ;;
+	wake)   do_wake ;;
+	stop)   do_stop ;;
+	status) do_status ;;
+	*)      echo "Usage: $0 {start|wake|stop|status}" >&2; exit 2 ;;
+esac

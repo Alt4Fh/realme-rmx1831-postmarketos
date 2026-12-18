@@ -1,0 +1,2088 @@
+From: Realme U1 Mainline Port <local@rmx1831>
+Subject: [PATCH] drm/apu: add APU DRM subsystem and MediaTek VP6 glue driver
+
+Port drivers/gpu/drm/apu and include/uapi/drm/apu_drm.h from Tinnci/mt8183-apu.
+---
+diff --git a/drivers/gpu/drm/Kconfig b/drivers/gpu/drm/Kconfig
+--- a/drivers/gpu/drm/Kconfig
++++ b/drivers/gpu/drm/Kconfig
+@@ -365,6 +365,8 @@
+ source "drivers/gpu/drm/xen/Kconfig"
+ source "drivers/gpu/drm/xlnx/Kconfig"
+ 
++source "drivers/gpu/drm/apu/Kconfig"
++
+ endif
+ 
+ # Separate option because drm_panel_orientation_quirks.c is shared with fbdev
+diff --git a/drivers/gpu/drm/Makefile b/drivers/gpu/drm/Makefile
+--- a/drivers/gpu/drm/Makefile
++++ b/drivers/gpu/drm/Makefile
+@@ -238,6 +238,7 @@
+ obj-$(CONFIG_DRM_LOONGSON) += loongson/
+ obj-$(CONFIG_DRM_POWERVR) += imagination/
+ obj-$(CONFIG_DRM_VERISILICON_DC) += verisilicon/
++obj-$(CONFIG_DRM_APU) += apu/
+ 
+ # Ensure drm headers are self-contained and pass kernel-doc
+ hdrtest-files := \
+diff --git a/include/uapi/drm/apu_drm.h b/include/uapi/drm/apu_drm.h
+new file mode 100644
+--- /dev/null
++++ b/include/uapi/drm/apu_drm.h
+@@ -0,0 +1,81 @@
++/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
++
++#ifndef __UAPI_APU_DRM_H__
++#define __UAPI_APU_DRM_H__
++
++#include "drm.h"
++
++#if defined(__cplusplus)
++extern "C" {
++#endif
++
++#define APU_JOB_COMPLETED	0x80000000U
++
++/*
++ * Please note that modifications to all structs defined here are
++ * subject to backwards-compatibility constraints.
++ */
++
++struct drm_apu_gem_new {
++	__u32 size;			/* in */
++	__u32 flags;			/* in */
++	__u32 handle;			/* out */
++	__u64 offset;			/* out */
++};
++
++struct drm_apu_gem_queue {
++	__u32 device;
++	__u32 cmd;
++	__u32 out_sync;
++	__u64 bo_handles;
++	__u32 bo_handle_count;
++	__u16 size_in;
++	__u16 size_out;
++	__u64 data;
++};
++
++struct drm_apu_gem_dequeue {
++	__u32 out_sync;
++	__u16 result;
++	__u16 size;
++	__u64 data;
++};
++
++struct drm_apu_gem_iommu_map {
++	__u64 bo_handles;
++	__u32 bo_handle_count;
++	__u64 bo_device_addresses;
++};
++
++struct apu_job_event {
++	struct drm_event base;
++	__u32 out_sync;
++};
++
++#define APU_ONLINE		(1U << 0)
++
++struct drm_apu_state {
++	__u32 device;
++	__u32 flags;
++};
++
++#define DRM_APU_STATE			0x00
++#define DRM_APU_GEM_NEW			0x01
++#define DRM_APU_GEM_QUEUE		0x02
++#define DRM_APU_GEM_DEQUEUE		0x03
++#define DRM_APU_GEM_IOMMU_MAP		0x04
++#define DRM_APU_GEM_IOMMU_UNMAP		0x05
++#define DRM_APU_NUM_IOCTLS		0x06
++
++#define DRM_IOCTL_APU_STATE		DRM_IOWR(DRM_COMMAND_BASE + DRM_APU_STATE, struct drm_apu_state)
++#define DRM_IOCTL_APU_GEM_NEW		DRM_IOWR(DRM_COMMAND_BASE + DRM_APU_GEM_NEW, struct drm_apu_gem_new)
++#define DRM_IOCTL_APU_GEM_QUEUE		DRM_IOWR(DRM_COMMAND_BASE + DRM_APU_GEM_QUEUE, struct drm_apu_gem_queue)
++#define DRM_IOCTL_APU_GEM_DEQUEUE	DRM_IOWR(DRM_COMMAND_BASE + DRM_APU_GEM_DEQUEUE, struct drm_apu_gem_dequeue)
++#define DRM_IOCTL_APU_GEM_IOMMU_MAP	DRM_IOWR(DRM_COMMAND_BASE + DRM_APU_GEM_IOMMU_MAP, struct drm_apu_gem_iommu_map)
++#define DRM_IOCTL_APU_GEM_IOMMU_UNMAP	DRM_IOWR(DRM_COMMAND_BASE + DRM_APU_GEM_IOMMU_UNMAP, struct drm_apu_gem_iommu_map)
++
++#if defined(__cplusplus)
++}
++#endif
++
++#endif /* __UAPI_APU_DRM_H__ */
+diff --git a/drivers/gpu/drm/apu/Kconfig b/drivers/gpu/drm/apu/Kconfig
+new file mode 100644
+--- /dev/null
++++ b/drivers/gpu/drm/apu/Kconfig
+@@ -0,0 +1,16 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++config DRM_APU
++	tristate "APU (AI Processor Unit)"
++	depends on DRM
++	select DRM_GEM_DMA_HELPER
++	select DRM_SCHED
++	help
++	  Provides a DRM driver infrastructure for AI Processor Unit (APU)
++	  co-processors using GEM buffers, IOMMU mappings, and GPU scheduler.
++
++config DRM_MTK_APU
++	tristate "MTK VP6 APU DRM driver"
++	depends on MTK_APU && DRM_APU && RPMSG
++	help
++	  Enables support for the MediaTek MT8183 dual-core VP6 APU via RPMsg.
+diff --git a/drivers/gpu/drm/apu/Makefile b/drivers/gpu/drm/apu/Makefile
+new file mode 100644
+--- /dev/null
++++ b/drivers/gpu/drm/apu/Makefile
+@@ -0,0 +1,10 @@
++# SPDX-License-Identifier: GPL-2.0
++
++drm_apu-y += apu_drv.o
++drm_apu-y += apu_gem.o
++drm_apu-y += apu_sched.o
++
++drm_mtk_apu-y += mtk_apu.o
++
++obj-$(CONFIG_DRM_APU) += drm_apu.o
++obj-$(CONFIG_DRM_MTK_APU) += drm_mtk_apu.o
+diff --git a/drivers/gpu/drm/apu/apu_internal.h b/drivers/gpu/drm/apu/apu_internal.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/gpu/drm/apu/apu_internal.h
+@@ -0,0 +1,155 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef __APU_INTERNAL_H__
++#define __APU_INTERNAL_H__
++
++#include <linux/iommu.h>
++#include <linux/iova.h>
++#include <linux/mutex.h>
++#include <linux/workqueue.h>
++
++#include <drm/drm_drv.h>
++#include <drm/drm_gem_dma_helper.h>
++#include <drm/gpu_scheduler.h>
++
++struct apu_gem_object {
++	struct drm_gem_dma_object base;
++	struct mutex mutex;
++	struct sg_table *iommu_sgt;
++	int iommu_refcount;
++	size_t size;
++	u32 iova;
++	u32 offset;
++};
++
++struct apu_sched;
++struct apu_core {
++	int device_id;
++	struct device *dev;
++	const struct apu_core_ops *ops;
++	struct apu_drm *apu;
++
++	spinlock_t ctx_lock;
++	struct list_head requests;
++
++	struct list_head node;
++	void *priv;
++	void *dev_priv;
++
++	struct apu_sched *sched;
++	u32 flags;
++	bool iovad_reserved;
++};
++
++struct apu_drm {
++	struct drm_device base;
++	struct device *dev;
++
++	struct iommu_domain *domain;
++	struct iova_domain iovad;
++	unsigned long iova_limit_pfn;
++
++	int (*mmap)(struct file *filp, struct vm_area_struct *vma);
++
++	struct list_head cores;
++	struct list_head node;
++
++	struct ida ida;
++
++	struct mutex pm_lock;
++	struct delayed_work idle_work;
++	unsigned int open_count;
++	bool powered;
++};
++
++struct apu_job {
++	struct drm_sched_job base;
++
++	struct kref refcount;
++
++	struct apu_core *core;
++	struct apu_drm *apu;
++
++	/* Fence to be signaled by IRQ handler when the job is complete. */
++	struct dma_fence *done_fence;
++
++	__u32 cmd;
++
++	/* Exclusive fences we have taken from the BOs to wait for */
++	struct dma_fence **implicit_fences;
++	struct drm_gem_object **bos;
++	u32 bo_count;
++
++	/* Fence to be signaled by drm-sched once its done with the job */
++	struct dma_fence *render_done_fence;
++
++	void *data_in;
++	uint16_t size_in;
++	void *data_out;
++	uint16_t size_out;
++	uint16_t result;
++	uint16_t id;
++
++	struct list_head node;
++	struct drm_syncobj *sync_out;
++
++	struct apu_event *event;
++
++	void *request_data;
++	int request_len;
++};
++
++struct apu_core_ops {
++	int (*register_core)(struct apu_core *core);
++	int (*alloc_prepare_request)(struct apu_job *job);
++	int (*send_request)(struct apu_job *job);
++	int (*handle_request)(struct apu_job *job, void *data, int len);
++	int (*is_ready)(struct apu_core *core);
++	int (*power_on)(struct apu_core *core);
++	void (*power_off)(struct apu_core *core);
++};
++
++static inline struct apu_gem_object *to_apu_bo(struct drm_gem_object *obj)
++{
++	return container_of(to_drm_gem_dma_obj(obj), struct apu_gem_object,
++			    base);
++}
++
++static inline void *apu_drm_priv(struct apu_core *core)
++{
++	return core->dev_priv;
++}
++
++struct apu_drm *apu_dev_alloc(struct device *dev);
++int apu_dev_register(struct apu_drm *apu);
++void apu_dev_unregister(struct apu_drm *apu);
++
++struct apu_core *apu_core_alloc(struct apu_drm *apu,
++				const struct apu_core_ops *ops, void *priv);
++void apu_core_free(struct apu_core *core);
++int apu_core_register(struct device *dev, struct apu_core *core, void *priv);
++void apu_core_remove(struct apu_core *core);
++struct apu_core *apu_find_core_by_priv(void *priv);
++
++struct drm_gem_object *apu_gem_create_object(struct drm_device *dev,
++					     size_t size);
++
++int apu_bo_iommu_map(struct apu_drm *apu_drm, struct drm_gem_object *obj);
++void apu_bo_iommu_unmap(struct apu_drm *apu_drm, struct apu_gem_object *obj);
++int ioctl_gem_new(struct drm_device *dev, void *data,
++		  struct drm_file *file_priv);
++int ioctl_gem_iommu_map(struct drm_device *dev, void *data,
++			struct drm_file *file_priv);
++int ioctl_gem_iommu_unmap(struct drm_device *dev, void *data,
++			  struct drm_file *file_priv);
++int ioctl_gem_queue(struct drm_device *dev, void *data,
++		    struct drm_file *file_priv);
++int ioctl_gem_dequeue(struct drm_device *dev, void *data,
++		      struct drm_file *file_priv);
++int ioctl_apu_state(struct drm_device *dev, void *data,
++		    struct drm_file *file_priv);
++int apu_drm_callback(struct apu_core *core, uint16_t job_id, void *data, int len);
++
++int apu_drm_job_init(struct apu_core *core);
++void apu_sched_fini(struct apu_core *core);
++
++#endif /* __APU_INTERNAL_H__ */
+diff --git a/drivers/gpu/drm/apu/apu_drv.c b/drivers/gpu/drm/apu/apu_drv.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/gpu/drm/apu/apu_drv.c
+@@ -0,0 +1,345 @@
++// SPDX-License-Identifier: GPL-2.0
++//
++// Copyright 2020 BayLibre SAS
++
++#include <linux/list.h>
++#include <linux/module.h>
++#include <linux/workqueue.h>
++
++#include <drm/apu_drm.h>
++#include <drm/drm_drv.h>
++#include <drm/drm_file.h>
++#include <drm/drm_gem_dma_helper.h>
++#include <drm/drm_ioctl.h>
++
++#include "apu_internal.h"
++
++static LIST_HEAD(apu_devices);
++
++static int autosuspend_ms = 2000;
++module_param(autosuspend_ms, int, 0644);
++MODULE_PARM_DESC(autosuspend_ms,
++		 "Autosuspend delay in ms after closing DRM device (<0 disables, default: 2000)");
++
++static bool apu_cores_busy(struct apu_drm *apu)
++{
++	struct apu_core *core;
++	unsigned long flags;
++	bool busy = false;
++
++	list_for_each_entry(core, &apu->cores, node) {
++		spin_lock_irqsave(&core->ctx_lock, flags);
++		if (!list_empty(&core->requests))
++			busy = true;
++		spin_unlock_irqrestore(&core->ctx_lock, flags);
++		if (busy)
++			break;
++	}
++
++	return busy;
++}
++
++static void apu_idle_work_fn(struct work_struct *work)
++{
++	struct apu_drm *apu = container_of(work, struct apu_drm, idle_work.work);
++	struct apu_core *core;
++
++	mutex_lock(&apu->pm_lock);
++	if (apu->open_count == 0 && apu->powered) {
++		if (apu_cores_busy(apu)) {
++			schedule_delayed_work(&apu->idle_work,
++					      msecs_to_jiffies(100));
++			mutex_unlock(&apu->pm_lock);
++			return;
++		}
++		list_for_each_entry(core, &apu->cores, node) {
++			if (core->ops->power_off)
++				core->ops->power_off(core);
++		}
++		apu->powered = false;
++	}
++	mutex_unlock(&apu->pm_lock);
++}
++
++static int apu_pm_acquire(struct apu_drm *apu, struct drm_file *file_priv)
++{
++	struct apu_core *core, *fail_core = NULL;
++	int ret = 0;
++
++	if (READ_ONCE(file_priv->driver_priv))
++		return 0;
++
++	cancel_delayed_work_sync(&apu->idle_work);
++
++	mutex_lock(&apu->pm_lock);
++	if (file_priv->driver_priv) {
++		mutex_unlock(&apu->pm_lock);
++		return 0;
++	}
++	if (!apu->powered) {
++		list_for_each_entry(core, &apu->cores, node) {
++			if (!core->ops->power_on)
++				continue;
++			ret = core->ops->power_on(core);
++			if (ret) {
++				fail_core = core;
++				break;
++			}
++		}
++		if (ret) {
++			list_for_each_entry(core, &apu->cores, node) {
++				if (core == fail_core)
++					break;
++				if (core->ops->power_off)
++					core->ops->power_off(core);
++			}
++			mutex_unlock(&apu->pm_lock);
++			return ret;
++		}
++		apu->powered = true;
++	}
++	file_priv->driver_priv = (void *)1UL;
++	apu->open_count++;
++	mutex_unlock(&apu->pm_lock);
++
++	return 0;
++}
++
++static void apu_pm_release(struct apu_drm *apu)
++{
++	int delay;
++
++	mutex_lock(&apu->pm_lock);
++	if (apu->open_count > 0)
++		apu->open_count--;
++	if (apu->open_count == 0 && apu->powered) {
++		delay = READ_ONCE(autosuspend_ms);
++		if (delay >= 0)
++			mod_delayed_work(system_wq, &apu->idle_work,
++					 msecs_to_jiffies(delay));
++	}
++	mutex_unlock(&apu->pm_lock);
++}
++
++#define DEFINE_APU_PM_IOCTL(fn)						\
++static int pm_##fn(struct drm_device *dev, void *data,			\
++		   struct drm_file *file_priv)				\
++{									\
++	struct apu_drm *apu = dev->dev_private;				\
++	int ret;							\
++									\
++	ret = apu_pm_acquire(apu, file_priv);				\
++	if (ret)							\
++		return ret;						\
++	return fn(dev, data, file_priv);				\
++}
++
++DEFINE_APU_PM_IOCTL(ioctl_apu_state)
++DEFINE_APU_PM_IOCTL(ioctl_gem_new)
++DEFINE_APU_PM_IOCTL(ioctl_gem_queue)
++DEFINE_APU_PM_IOCTL(ioctl_gem_dequeue)
++DEFINE_APU_PM_IOCTL(ioctl_gem_iommu_map)
++DEFINE_APU_PM_IOCTL(ioctl_gem_iommu_unmap)
++
++static void apu_drm_postclose(struct drm_device *dev, struct drm_file *file_priv)
++{
++	struct apu_drm *apu = dev->dev_private;
++
++	if (file_priv->driver_priv) {
++		file_priv->driver_priv = NULL;
++		apu_pm_release(apu);
++	}
++}
++
++static const struct drm_ioctl_desc ioctls[] = {
++	DRM_IOCTL_DEF_DRV(APU_STATE, pm_ioctl_apu_state, DRM_RENDER_ALLOW),
++	DRM_IOCTL_DEF_DRV(APU_GEM_NEW, pm_ioctl_gem_new, DRM_RENDER_ALLOW),
++	DRM_IOCTL_DEF_DRV(APU_GEM_QUEUE, pm_ioctl_gem_queue, DRM_RENDER_ALLOW),
++	DRM_IOCTL_DEF_DRV(APU_GEM_DEQUEUE, pm_ioctl_gem_dequeue, DRM_RENDER_ALLOW),
++	DRM_IOCTL_DEF_DRV(APU_GEM_IOMMU_MAP, pm_ioctl_gem_iommu_map, DRM_RENDER_ALLOW),
++	DRM_IOCTL_DEF_DRV(APU_GEM_IOMMU_UNMAP, pm_ioctl_gem_iommu_unmap, DRM_RENDER_ALLOW),
++};
++
++static int apu_drm_gem_mmap(struct file *filp, struct vm_area_struct *vma)
++{
++	struct drm_file *priv = filp->private_data;
++	struct drm_device *dev = priv->minor->dev;
++	struct apu_drm *apu = dev->dev_private;
++
++	if (apu->mmap)
++		return apu->mmap(filp, vma);
++
++	return drm_gem_mmap(filp, vma);
++}
++
++static const struct file_operations apu_drm_ops = {
++	.owner          = THIS_MODULE,
++	.open           = drm_open,
++	.release        = drm_release,
++	.unlocked_ioctl = drm_ioctl,
++	.compat_ioctl   = drm_compat_ioctl,
++	.poll           = drm_poll,
++	.read           = drm_read,
++	.llseek         = noop_llseek,
++	.mmap           = apu_drm_gem_mmap,
++	.fop_flags      = FOP_UNSIGNED_OFFSET,
++	DRM_GEM_DMA_UNMAPPED_AREA_FOPS
++};
++
++static const struct drm_driver apu_drm_driver = {
++	.driver_features   = DRIVER_GEM | DRIVER_RENDER | DRIVER_SYNCOBJ,
++	.name              = "drm_apu",
++	.desc              = "APU DRM driver",
++	.major             = 1,
++	.minor             = 0,
++	.patchlevel        = 0,
++	.postclose         = apu_drm_postclose,
++	.ioctls            = ioctls,
++	.num_ioctls        = ARRAY_SIZE(ioctls),
++	.fops              = &apu_drm_ops,
++	.gem_create_object = apu_gem_create_object,
++	DRM_GEM_DMA_DRIVER_OPS,
++};
++
++struct apu_drm *apu_dev_alloc(struct device *dev)
++{
++	struct drm_device *drm;
++	struct apu_drm *apu;
++
++	apu = devm_drm_dev_alloc(dev, &apu_drm_driver, typeof(*apu), base);
++	if (IS_ERR(apu))
++		return NULL;
++	INIT_LIST_HEAD(&apu->cores);
++
++	apu->dev = dev;
++	ida_init(&apu->ida);
++	mutex_init(&apu->pm_lock);
++	INIT_DELAYED_WORK(&apu->idle_work, apu_idle_work_fn);
++	drm = &apu->base;
++	drm->dev_private = apu;
++
++	dev_set_drvdata(dev, apu);
++
++	return apu;
++}
++EXPORT_SYMBOL_GPL(apu_dev_alloc);
++
++int apu_dev_register(struct apu_drm *apu)
++{
++	struct drm_device *drm = &apu->base;
++	int ret;
++
++	ret = drm_dev_register(drm, 0);
++	if (ret)
++		return ret;
++
++	list_add(&apu->node, &apu_devices);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(apu_dev_register);
++
++void apu_dev_unregister(struct apu_drm *apu)
++{
++	struct drm_device *drm = &apu->base;
++	struct apu_core *core;
++
++	if (!drm->registered)
++		return;
++
++	cancel_delayed_work_sync(&apu->idle_work);
++	mutex_lock(&apu->pm_lock);
++	if (apu->powered) {
++		list_for_each_entry(core, &apu->cores, node) {
++			if (core->ops->power_off)
++				core->ops->power_off(core);
++		}
++		apu->powered = false;
++	}
++	mutex_unlock(&apu->pm_lock);
++
++	list_del(&apu->node);
++	drm_dev_unregister(drm);
++}
++EXPORT_SYMBOL_GPL(apu_dev_unregister);
++
++struct apu_core *apu_core_alloc(struct apu_drm *apu,
++				const struct apu_core_ops *ops, void *priv)
++{
++	struct apu_core *core;
++
++	if (!ops || !ops->alloc_prepare_request || !ops->send_request ||
++	    !ops->handle_request || !ops->is_ready)
++		return NULL;
++
++	core = devm_kzalloc(apu->dev, sizeof(*core), GFP_KERNEL);
++	if (!core)
++		return NULL;
++
++	core->device_id = ida_alloc(&apu->ida, GFP_KERNEL);
++	if (core->device_id < 0)
++		return NULL;
++
++	core->apu = apu;
++	core->priv = priv;
++	core->ops = ops;
++	spin_lock_init(&core->ctx_lock);
++	INIT_LIST_HEAD(&core->requests);
++
++	list_add(&core->node, &apu->cores);
++
++	return core;
++}
++EXPORT_SYMBOL_GPL(apu_core_alloc);
++
++void apu_core_free(struct apu_core *core)
++{
++	ida_free(&core->apu->ida, core->device_id);
++	list_del(&core->node);
++}
++EXPORT_SYMBOL_GPL(apu_core_free);
++
++int apu_core_register(struct device *dev, struct apu_core *core, void *priv)
++{
++	int ret;
++
++	core->dev_priv = priv;
++	core->dev = dev;
++
++	if (core->ops->register_core) {
++		ret = core->ops->register_core(core);
++		if (ret)
++			return ret;
++	}
++
++	return apu_drm_job_init(core);
++}
++EXPORT_SYMBOL_GPL(apu_core_register);
++
++void apu_core_remove(struct apu_core *core)
++{
++	if (core->sched)
++		apu_sched_fini(core);
++	core->dev_priv = NULL;
++}
++EXPORT_SYMBOL_GPL(apu_core_remove);
++
++struct apu_core *apu_find_core_by_priv(void *priv)
++{
++	struct apu_drm *apu;
++	struct apu_core *core;
++
++	list_for_each_entry(apu, &apu_devices, node) {
++		list_for_each_entry(core, &apu->cores, node) {
++			if (core->priv == priv)
++				return core;
++		}
++	}
++
++	return NULL;
++}
++EXPORT_SYMBOL_GPL(apu_find_core_by_priv);
++
++MODULE_LICENSE("GPL");
++MODULE_AUTHOR("Alexandre Bailon");
++MODULE_DESCRIPTION("APU DRM core driver");
+diff --git a/drivers/gpu/drm/apu/apu_gem.c b/drivers/gpu/drm/apu/apu_gem.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/gpu/drm/apu/apu_gem.c
+@@ -0,0 +1,296 @@
++// SPDX-License-Identifier: GPL-2.0
++//
++// Copyright 2020 BayLibre SAS
++
++#include <linux/iommu.h>
++#include <linux/iova.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++
++#include <drm/drm_gem_dma_helper.h>
++
++#include <uapi/drm/apu_drm.h>
++
++#include "apu_internal.h"
++
++static void apu_gem_object_free(struct drm_gem_object *obj)
++{
++	struct apu_gem_object *apu_obj = to_apu_bo(obj);
++	struct apu_drm *apu_drm = obj->dev->dev_private;
++
++	if (apu_drm && apu_drm->domain) {
++		mutex_lock(&apu_obj->mutex);
++		while (apu_obj->iommu_refcount > 0 && apu_obj->iommu_sgt) {
++			mutex_unlock(&apu_obj->mutex);
++			apu_bo_iommu_unmap(apu_drm, apu_obj);
++			mutex_lock(&apu_obj->mutex);
++		}
++		mutex_unlock(&apu_obj->mutex);
++	}
++
++	drm_gem_dma_object_free(obj);
++}
++
++static const struct drm_gem_object_funcs apu_gem_object_funcs = {
++	.free = apu_gem_object_free,
++	.print_info = drm_gem_dma_object_print_info,
++	.get_sg_table = drm_gem_dma_object_get_sg_table,
++	.vmap = drm_gem_dma_object_vmap,
++	.mmap = drm_gem_dma_object_mmap,
++	.vm_ops = &drm_gem_dma_vm_ops,
++};
++
++struct drm_gem_object *apu_gem_create_object(struct drm_device *dev,
++					     size_t size)
++{
++	struct apu_gem_object *apu_obj;
++
++	apu_obj = kzalloc(sizeof(*apu_obj), GFP_KERNEL);
++	if (!apu_obj)
++		return ERR_PTR(-ENOMEM);
++
++	mutex_init(&apu_obj->mutex);
++	apu_obj->base.base.funcs = &apu_gem_object_funcs;
++
++	return &apu_obj->base.base;
++}
++
++int ioctl_gem_new(struct drm_device *dev, void *data,
++		  struct drm_file *file_priv)
++{
++	struct drm_apu_gem_new *args = data;
++	struct drm_gem_dma_object *dma_obj;
++	struct apu_gem_object *apu_obj;
++	struct drm_gem_object *gem_obj;
++	size_t aligned_size;
++	int ret;
++
++	if (!args->size)
++		return -EINVAL;
++
++	aligned_size = PAGE_ALIGN(args->size);
++	dma_obj = drm_gem_dma_create(dev, aligned_size);
++	if (IS_ERR(dma_obj))
++		return PTR_ERR(dma_obj);
++
++	gem_obj = &dma_obj->base;
++	apu_obj = to_apu_bo(gem_obj);
++
++	/*
++	 * Save the size of buffer expected by application instead of the
++	 * page-aligned one.
++	 */
++	apu_obj->size = args->size;
++	apu_obj->offset = 0;
++	apu_obj->iommu_refcount = 0;
++
++	ret = drm_gem_handle_create(file_priv, gem_obj, &args->handle);
++	drm_gem_object_put(gem_obj);
++	if (ret)
++		return ret;
++
++	args->offset = drm_vma_node_offset_addr(&gem_obj->vma_node);
++
++	return 0;
++}
++
++static void __apu_bo_iommu_unmap_locked(struct apu_drm *apu_drm,
++					struct apu_gem_object *obj,
++					int mapped_nents)
++{
++	unsigned long iova_pfn = PHYS_PFN(obj->iova);
++	size_t mapped_len = 0;
++	int i;
++
++	for (i = 0; i < mapped_nents; i++) {
++		size_t seg_len = PAGE_ALIGN(obj->iommu_sgt->sgl[i].length);
++
++		iommu_unmap(apu_drm->domain, PFN_PHYS(iova_pfn), seg_len);
++		iova_pfn += PHYS_PFN(seg_len);
++		mapped_len += seg_len;
++	}
++
++	sg_free_table(obj->iommu_sgt);
++	kfree(obj->iommu_sgt);
++	obj->iommu_sgt = NULL;
++
++	free_iova(&apu_drm->iovad, PHYS_PFN(obj->iova));
++	obj->iova = 0;
++}
++
++void apu_bo_iommu_unmap(struct apu_drm *apu_drm, struct apu_gem_object *obj)
++{
++	mutex_lock(&obj->mutex);
++	if (!obj->iommu_sgt || obj->iommu_refcount <= 0) {
++		mutex_unlock(&obj->mutex);
++		return;
++	}
++
++	obj->iommu_refcount--;
++	if (obj->iommu_refcount) {
++		mutex_unlock(&obj->mutex);
++		return;
++	}
++
++	__apu_bo_iommu_unmap_locked(apu_drm, obj, obj->iommu_sgt->nents);
++	mutex_unlock(&obj->mutex);
++}
++
++static struct sg_table *apu_get_sg_table(struct drm_gem_object *obj)
++{
++	if (obj->funcs && obj->funcs->get_sg_table)
++		return obj->funcs->get_sg_table(obj);
++	return ERR_PTR(-EINVAL);
++}
++
++int apu_bo_iommu_map(struct apu_drm *apu_drm, struct drm_gem_object *obj)
++{
++	struct apu_gem_object *apu_obj = to_apu_bo(obj);
++	struct scatterlist *sgl;
++	unsigned long iova_pfn;
++	unsigned long cur_pfn;
++	phys_addr_t phys;
++	size_t total_buf_space;
++	int ret;
++	int i;
++
++	mutex_lock(&apu_obj->mutex);
++	apu_obj->iommu_refcount++;
++	if (apu_obj->iommu_refcount != 1) {
++		mutex_unlock(&apu_obj->mutex);
++		return 0;
++	}
++
++	apu_obj->iommu_sgt = apu_get_sg_table(obj);
++	if (IS_ERR(apu_obj->iommu_sgt)) {
++		ret = PTR_ERR(apu_obj->iommu_sgt);
++		apu_obj->iommu_sgt = NULL;
++		apu_obj->iommu_refcount--;
++		mutex_unlock(&apu_obj->mutex);
++		return ret;
++	}
++
++	total_buf_space = obj->size;
++	iova_pfn = alloc_iova_fast(&apu_drm->iovad,
++				   total_buf_space >> PAGE_SHIFT,
++				   apu_drm->iova_limit_pfn, true);
++	if (!iova_pfn) {
++		dev_err(apu_drm->dev, "Failed to allocate iova address\n");
++		sg_free_table(apu_obj->iommu_sgt);
++		kfree(apu_obj->iommu_sgt);
++		apu_obj->iommu_sgt = NULL;
++		apu_obj->iommu_refcount--;
++		mutex_unlock(&apu_obj->mutex);
++		return -ENOMEM;
++	}
++
++	apu_obj->iova = PFN_PHYS(iova_pfn);
++	cur_pfn = iova_pfn;
++	sgl = apu_obj->iommu_sgt->sgl;
++	for (i = 0; i < apu_obj->iommu_sgt->nents; i++) {
++		size_t seg_len = PAGE_ALIGN(sgl[i].length);
++
++		phys = page_to_phys(sg_page(&sgl[i]));
++		ret = iommu_map(apu_drm->domain, PFN_PHYS(cur_pfn), phys,
++				seg_len, IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
++		if (ret) {
++			dev_err(apu_drm->dev, "Failed to iommu map: %d\n", ret);
++			__apu_bo_iommu_unmap_locked(apu_drm, apu_obj, i);
++			apu_obj->iommu_refcount--;
++			mutex_unlock(&apu_obj->mutex);
++			return ret;
++		}
++		cur_pfn += PHYS_PFN(seg_len);
++	}
++	mutex_unlock(&apu_obj->mutex);
++
++	return 0;
++}
++
++int ioctl_gem_iommu_map(struct drm_device *dev, void *data,
++			struct drm_file *file_priv)
++{
++	struct apu_drm *apu_drm = dev->dev_private;
++	struct drm_apu_gem_iommu_map *args = data;
++	struct drm_gem_object **bos;
++	void __user *bo_handles;
++	u64 *das;
++	int ret = 0;
++	int mapped = 0;
++	u32 i;
++
++	if (!apu_drm->domain)
++		return -ENODEV;
++
++	if (!args->bo_handle_count)
++		return 0;
++
++	das = kvmalloc_array(args->bo_handle_count, sizeof(*das), GFP_KERNEL);
++	if (!das)
++		return -ENOMEM;
++
++	bo_handles = (void __user *)(uintptr_t)args->bo_handles;
++	ret = drm_gem_objects_lookup(file_priv, bo_handles,
++				     args->bo_handle_count, &bos);
++	if (ret) {
++		kvfree(das);
++		return ret;
++	}
++
++	for (i = 0; i < args->bo_handle_count; i++) {
++		ret = apu_bo_iommu_map(apu_drm, bos[i]);
++		if (ret)
++			break;
++		mapped++;
++		das[i] = to_apu_bo(bos[i])->iova + to_apu_bo(bos[i])->offset;
++	}
++
++	if (!ret && copy_to_user((void __user *)(uintptr_t)args->bo_device_addresses,
++				 das, args->bo_handle_count * sizeof(u64)))
++		ret = -EFAULT;
++
++	if (ret) {
++		for (i = 0; i < mapped; i++)
++			apu_bo_iommu_unmap(apu_drm, to_apu_bo(bos[i]));
++	}
++
++	for (i = 0; i < args->bo_handle_count; i++)
++		drm_gem_object_put(bos[i]);
++
++	kvfree(das);
++	kvfree(bos);
++
++	return ret;
++}
++
++int ioctl_gem_iommu_unmap(struct drm_device *dev, void *data,
++			  struct drm_file *file_priv)
++{
++	struct apu_drm *apu_drm = dev->dev_private;
++	struct drm_apu_gem_iommu_map *args = data;
++	struct drm_gem_object **bos;
++	void __user *bo_handles;
++	int ret;
++	u32 i;
++
++	if (!apu_drm->domain)
++		return -ENODEV;
++
++	if (!args->bo_handle_count)
++		return 0;
++
++	bo_handles = (void __user *)(uintptr_t)args->bo_handles;
++	ret = drm_gem_objects_lookup(file_priv, bo_handles,
++				     args->bo_handle_count, &bos);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < args->bo_handle_count; i++) {
++		apu_bo_iommu_unmap(apu_drm, to_apu_bo(bos[i]));
++		drm_gem_object_put(bos[i]);
++	}
++
++	kvfree(bos);
++
++	return 0;
++}
+diff --git a/drivers/gpu/drm/apu/apu_sched.c b/drivers/gpu/drm/apu/apu_sched.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/gpu/drm/apu/apu_sched.c
+@@ -0,0 +1,686 @@
++// SPDX-License-Identifier: GPL-2.0
++//
++// Copyright 2020 BayLibre SAS
++// Forward-ported & hardened for MT8183 on Linux 6.18.
++
++#include <linux/dma-resv.h>
++#include <linux/idr.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++
++#include <drm/apu_drm.h>
++#include <drm/drm_gem.h>
++#include <drm/drm_syncobj.h>
++#include <drm/gpu_scheduler.h>
++
++#include "apu_internal.h"
++
++struct apu_queue_state {
++	struct drm_gpu_scheduler sched;
++	u64 fence_context;
++	u64 seqno;
++};
++
++struct apu_request {
++	struct list_head node;
++	struct apu_job *job;
++};
++
++struct apu_sched {
++	struct apu_queue_state apu_queue;
++	spinlock_t job_lock;
++	struct drm_sched_entity sched_entity;
++};
++
++struct apu_event {
++	struct drm_pending_event pending_event;
++	union {
++		struct drm_event base;
++		struct apu_job_event job_event;
++	};
++};
++
++static DEFINE_IDA(req_ida);
++static LIST_HEAD(complete_node);
++static DEFINE_SPINLOCK(complete_lock);
++
++static struct apu_core *get_apu_core(struct apu_drm *apu, u32 device_id)
++{
++	struct apu_core *core;
++
++	list_for_each_entry(core, &apu->cores, node) {
++		if (core->device_id == (int)device_id)
++			return core;
++	}
++
++	return NULL;
++}
++
++static void apu_core_update_state(struct apu_core *core)
++{
++	if (core->ops->is_ready(core) && core->sched)
++		core->flags |= APU_ONLINE;
++	else
++		core->flags &= ~APU_ONLINE;
++}
++
++static int apu_core_is_running(struct apu_core *core)
++{
++	apu_core_update_state(core);
++
++	return !!(core->flags & APU_ONLINE);
++}
++
++static void apu_set_online(struct apu_core *core)
++{
++	core->flags |= APU_ONLINE;
++}
++
++static void apu_set_offline(struct apu_core *core)
++{
++	core->flags &= ~APU_ONLINE;
++}
++
++int apu_drm_callback(struct apu_core *core, uint16_t job_id, void *data, int len)
++{
++	struct apu_request *apu_req, *tmp;
++	struct apu_job *matched = NULL;
++	unsigned long flags;
++	unsigned long cflags;
++	int ret = -EINVAL;
++
++	spin_lock_irqsave(&core->ctx_lock, flags);
++	list_for_each_entry_safe(apu_req, tmp, &core->requests, node) {
++		struct apu_job *job = apu_req->job;
++
++		if (job && job_id == job->id) {
++			ret = core->ops->handle_request(job, data, len);
++			if (job->sync_out)
++				kref_get(&job->refcount);
++			list_del(&apu_req->node);
++			kfree(apu_req);
++			matched = job;
++			break;
++		}
++	}
++	spin_unlock_irqrestore(&core->ctx_lock, flags);
++
++	if (matched) {
++		ida_free(&req_ida, matched->id);
++		if (matched->sync_out) {
++			spin_lock_irqsave(&complete_lock, cflags);
++			list_add_tail(&matched->node, &complete_node);
++			spin_unlock_irqrestore(&complete_lock, cflags);
++		}
++		if (matched->event) {
++			drm_send_event(&matched->apu->base,
++				       &matched->event->pending_event);
++			matched->event = NULL;
++		}
++		dma_fence_signal(matched->done_fence);
++	}
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(apu_drm_callback);
++
++static void apu_job_cleanup(struct kref *ref)
++{
++	struct apu_job *job = container_of(ref, struct apu_job, refcount);
++	unsigned int i;
++
++	if (job->implicit_fences) {
++		for (i = 0; i < job->bo_count; i++)
++			dma_fence_put(job->implicit_fences[i]);
++		kvfree(job->implicit_fences);
++	}
++	dma_fence_put(job->done_fence);
++	dma_fence_put(job->render_done_fence);
++
++	if (job->bos) {
++		for (i = 0; i < job->bo_count; i++) {
++			struct apu_gem_object *apu_obj = to_apu_bo(job->bos[i]);
++
++			if (job->apu->domain)
++				apu_bo_iommu_unmap(job->apu, apu_obj);
++			drm_gem_object_put(job->bos[i]);
++		}
++
++		kvfree(job->bos);
++	}
++
++	if (job->sync_out)
++		drm_syncobj_put(job->sync_out);
++	kfree(job->data_out);
++	kfree(job->data_in);
++	kfree(job);
++}
++
++static void apu_job_put(struct apu_job *job)
++{
++	kref_put(&job->refcount, apu_job_cleanup);
++}
++
++static void apu_acquire_object_fences(struct drm_gem_object **bos,
++				      int bo_count,
++				      struct dma_fence **implicit_fences)
++{
++	int i;
++
++	for (i = 0; i < bo_count; i++)
++		dma_resv_get_singleton(bos[i]->resv, DMA_RESV_USAGE_KERNEL,
++				       &implicit_fences[i]);
++}
++
++static void apu_attach_object_fences(struct drm_gem_object **bos,
++				     int bo_count, struct dma_fence *fence)
++{
++	int i;
++
++	for (i = 0; i < bo_count; i++) {
++		dma_resv_reserve_fences(bos[i]->resv, 1);
++		dma_resv_add_fence(bos[i]->resv, fence, DMA_RESV_USAGE_KERNEL);
++	}
++}
++
++static int apu_job_push(struct drm_file *file_priv, struct apu_job *job)
++{
++	struct drm_sched_entity *entity = &job->core->sched->sched_entity;
++	struct ww_acquire_ctx acquire_ctx;
++	int ret = 0;
++	u32 i;
++
++	ret = drm_gem_lock_reservations(job->bos, job->bo_count, &acquire_ctx);
++	if (ret)
++		return ret;
++
++	ret = drm_sched_job_init(&job->base, entity, 1, file_priv,
++				 file_priv->client_id);
++	if (ret)
++		goto unlock;
++
++	for (i = 0; i < job->bo_count; i++) {
++		ret = drm_sched_job_add_implicit_dependencies(&job->base,
++							      job->bos[i],
++							      true);
++		if (ret) {
++			drm_sched_job_cleanup(&job->base);
++			goto unlock;
++		}
++	}
++
++	drm_sched_job_arm(&job->base);
++	job->render_done_fence = dma_fence_get(&job->base.s_fence->finished);
++
++	kref_get(&job->refcount);	/* put by scheduler job_free */
++	apu_acquire_object_fences(job->bos, job->bo_count,
++				  job->implicit_fences);
++
++	drm_sched_entity_push_job(&job->base);
++
++	apu_attach_object_fences(job->bos, job->bo_count,
++				 job->render_done_fence);
++
++unlock:
++	drm_gem_unlock_reservations(job->bos, job->bo_count, &acquire_ctx);
++
++	return ret;
++}
++
++static const char *apu_fence_get_driver_name(struct dma_fence *fence)
++{
++	return "apu";
++}
++
++static const char *apu_fence_get_timeline_name(struct dma_fence *fence)
++{
++	return "apu-0";
++}
++
++static void apu_fence_release(struct dma_fence *f)
++{
++	kfree(f);
++}
++
++static const struct dma_fence_ops apu_fence_ops = {
++	.get_driver_name = apu_fence_get_driver_name,
++	.get_timeline_name = apu_fence_get_timeline_name,
++	.release = apu_fence_release,
++};
++
++static struct dma_fence *apu_fence_create(struct apu_sched *sched)
++{
++	struct dma_fence *fence;
++	struct apu_queue_state *apu_queue = &sched->apu_queue;
++
++	fence = kzalloc(sizeof(*fence), GFP_KERNEL);
++	if (!fence)
++		return ERR_PTR(-ENOMEM);
++
++	dma_fence_init(fence, &apu_fence_ops, &sched->job_lock,
++		       apu_queue->fence_context, apu_queue->seqno++);
++
++	return fence;
++}
++
++static struct apu_job *to_apu_job(struct drm_sched_job *sched_job)
++{
++	return container_of(sched_job, struct apu_job, base);
++}
++
++static int apu_job_hw_submit(struct apu_job *job)
++{
++	int ret;
++	struct apu_core *core = job->core;
++	struct apu_request *apu_req;
++	unsigned long flags;
++
++	ret = ida_alloc_range(&req_ida, 0, 0xffff, GFP_KERNEL);
++	if (ret < 0)
++		return ret;
++	job->id = (u16)ret;
++
++	ret = core->ops->alloc_prepare_request(job);
++	if (ret || !job->request_data || !job->request_len) {
++		ret = ret ? ret : -ENOMEM;
++		goto err_ida_remove;
++	}
++
++	apu_req = kzalloc(sizeof(*apu_req), GFP_KERNEL);
++	if (!apu_req) {
++		ret = -ENOMEM;
++		goto err_free_data;
++	}
++
++	apu_req->job = job;
++	spin_lock_irqsave(&core->ctx_lock, flags);
++	list_add_tail(&apu_req->node, &core->requests);
++	spin_unlock_irqrestore(&core->ctx_lock, flags);
++
++	ret = core->ops->send_request(job);
++	if (ret < 0)
++		goto err_del_req;
++
++	kfree(job->request_data);
++	job->request_data = NULL;
++
++	return 0;
++
++err_del_req:
++	spin_lock_irqsave(&core->ctx_lock, flags);
++	list_del(&apu_req->node);
++	spin_unlock_irqrestore(&core->ctx_lock, flags);
++	kfree(apu_req);
++err_free_data:
++	kfree(job->request_data);
++	job->request_data = NULL;
++err_ida_remove:
++	ida_free(&req_ida, job->id);
++
++	return ret;
++}
++
++static struct dma_fence *apu_job_run(struct drm_sched_job *sched_job)
++{
++	struct apu_job *job = to_apu_job(sched_job);
++	struct dma_fence *fence;
++	int ret;
++
++	if (unlikely(job->base.s_fence->finished.error))
++		return NULL;
++
++	fence = apu_fence_create(job->core->sched);
++	if (IS_ERR(fence))
++		return NULL;
++
++	job->done_fence = dma_fence_get(fence);
++
++	ret = apu_job_hw_submit(job);
++	if (ret) {
++		dma_fence_set_error(fence, ret);
++		dma_fence_signal(fence);
++	}
++
++	return fence;
++}
++
++static enum drm_gpu_sched_stat apu_job_timedout(struct drm_sched_job *sched_job)
++{
++	struct apu_request *apu_req, *tmp;
++	struct apu_job *job = to_apu_job(sched_job);
++	struct apu_job *matched = NULL;
++	unsigned long flags, cflags;
++
++	if (job->done_fence && dma_fence_is_signaled(job->done_fence))
++		return DRM_GPU_SCHED_STAT_NO_HANG;
++
++	spin_lock_irqsave(&job->core->ctx_lock, flags);
++	list_for_each_entry_safe(apu_req, tmp, &job->core->requests, node) {
++		if (apu_req->job == job) {
++			if (job->sync_out)
++				kref_get(&job->refcount);
++			list_del(&apu_req->node);
++			kfree(apu_req);
++			matched = job;
++			break;
++		}
++	}
++	spin_unlock_irqrestore(&job->core->ctx_lock, flags);
++
++	if (matched) {
++		matched->result = ETIMEDOUT;
++		ida_free(&req_ida, matched->id);
++		if (matched->sync_out) {
++			spin_lock_irqsave(&complete_lock, cflags);
++			list_add_tail(&matched->node, &complete_node);
++			spin_unlock_irqrestore(&complete_lock, cflags);
++		}
++		if (matched->event) {
++			drm_send_event(&matched->apu->base,
++				       &matched->event->pending_event);
++			matched->event = NULL;
++		}
++		if (matched->done_fence)
++			dma_fence_signal(matched->done_fence);
++	}
++
++	return DRM_GPU_SCHED_STAT_NO_HANG;
++}
++
++static void apu_job_free(struct drm_sched_job *sched_job)
++{
++	struct apu_job *job = to_apu_job(sched_job);
++
++	drm_sched_job_cleanup(sched_job);
++	apu_job_put(job);
++}
++
++static const struct drm_sched_backend_ops apu_sched_ops = {
++	.run_job = apu_job_run,
++	.timedout_job = apu_job_timedout,
++	.free_job = apu_job_free,
++};
++
++int apu_drm_job_init(struct apu_core *core)
++{
++	struct drm_gpu_scheduler *sched;
++	struct apu_sched *apu_sched;
++	struct drm_sched_init_args sched_args = {
++		.ops = &apu_sched_ops,
++		.num_rqs = DRM_SCHED_PRIORITY_COUNT,
++		.credit_limit = 1,
++		.hang_limit = 0,
++		.timeout = msecs_to_jiffies(15000),
++		.name = "apu_js",
++		.dev = core->dev,
++	};
++	int ret;
++
++	apu_sched = devm_kzalloc(core->dev, sizeof(*apu_sched), GFP_KERNEL);
++	if (!apu_sched)
++		return -ENOMEM;
++
++	spin_lock_init(&apu_sched->job_lock);
++	sched = &apu_sched->apu_queue.sched;
++	apu_sched->apu_queue.fence_context = dma_fence_context_alloc(1);
++
++	ret = drm_sched_init(sched, &sched_args);
++	if (ret) {
++		dev_err(core->dev, "Failed to create scheduler: %d\n", ret);
++		return ret;
++	}
++
++	ret = drm_sched_entity_init(&apu_sched->sched_entity,
++				    DRM_SCHED_PRIORITY_NORMAL,
++				    &sched, 1, NULL);
++	if (ret) {
++		dev_err(core->dev, "Failed to initialize scheduler entity: %d\n", ret);
++		drm_sched_fini(sched);
++		return ret;
++	}
++
++	core->sched = apu_sched;
++	apu_set_online(core);
++
++	return 0;
++}
++
++void apu_sched_fini(struct apu_core *core)
++{
++	struct apu_request *apu_req, *tmp;
++	unsigned long flags;
++
++	apu_set_offline(core);
++	if (!core->sched)
++		return;
++
++	drm_sched_entity_destroy(&core->sched->sched_entity);
++	drm_sched_fini(&core->sched->apu_queue.sched);
++
++	spin_lock_irqsave(&core->ctx_lock, flags);
++	list_for_each_entry_safe(apu_req, tmp, &core->requests, node) {
++		list_del(&apu_req->node);
++		kfree(apu_req);
++	}
++	spin_unlock_irqrestore(&core->ctx_lock, flags);
++
++	devm_kfree(core->dev, core->sched);
++	core->sched = NULL;
++}
++
++static int apu_lookup_bos(struct drm_device *dev, struct drm_file *file_priv,
++			  struct drm_apu_gem_queue *args, struct apu_job *job)
++{
++	void __user *bo_handles;
++	unsigned int i, mapped = 0;
++	int ret;
++
++	job->bo_count = args->bo_handle_count;
++	if (!job->bo_count)
++		return 0;
++
++	job->implicit_fences = kvmalloc_array(job->bo_count,
++					      sizeof(struct dma_fence *),
++					      GFP_KERNEL | __GFP_ZERO);
++	if (!job->implicit_fences)
++		return -ENOMEM;
++
++	bo_handles = (void __user *)(uintptr_t)args->bo_handles;
++	ret = drm_gem_objects_lookup(file_priv, bo_handles,
++				     job->bo_count, &job->bos);
++	if (ret) {
++		kvfree(job->implicit_fences);
++		job->implicit_fences = NULL;
++		return ret;
++	}
++
++	if (!job->apu->domain)
++		return 0;
++
++	for (i = 0; i < job->bo_count; i++) {
++		ret = apu_bo_iommu_map(job->apu, job->bos[i]);
++		if (ret)
++			goto err_iommu_map;
++		mapped++;
++	}
++
++	return 0;
++
++err_iommu_map:
++	for (i = 0; i < mapped; i++)
++		apu_bo_iommu_unmap(job->apu, to_apu_bo(job->bos[i]));
++	for (i = 0; i < job->bo_count; i++)
++		drm_gem_object_put(job->bos[i]);
++	kvfree(job->implicit_fences);
++	kvfree(job->bos);
++	job->implicit_fences = NULL;
++	job->bos = NULL;
++	job->bo_count = 0;
++
++	return ret;
++}
++
++int ioctl_gem_queue(struct drm_device *dev, void *data,
++		    struct drm_file *file_priv)
++{
++	struct apu_drm *apu = dev->dev_private;
++	struct drm_apu_gem_queue *args = data;
++	struct apu_event *event;
++	struct apu_core *core;
++	struct drm_syncobj *sync_out = NULL;
++	struct apu_job *job;
++	int ret = 0;
++
++	core = get_apu_core(apu, args->device);
++	if (!core || !apu_core_is_running(core))
++		return -ENODEV;
++
++	if (args->out_sync > 0) {
++		sync_out = drm_syncobj_find(file_priv, args->out_sync);
++		if (!sync_out)
++			return -ENODEV;
++	}
++
++	job = kzalloc(sizeof(*job), GFP_KERNEL);
++	if (!job) {
++		ret = -ENOMEM;
++		goto fail_out_sync;
++	}
++
++	kref_init(&job->refcount);
++
++	job->apu = apu;
++	job->core = core;
++	job->cmd = args->cmd;
++	job->size_in = args->size_in;
++	job->size_out = args->size_out;
++	job->sync_out = sync_out;
++	if (sync_out)
++		drm_syncobj_get(sync_out);
++
++	if (job->size_in) {
++		job->data_in = kmalloc(job->size_in, GFP_KERNEL);
++		if (!job->data_in) {
++			ret = -ENOMEM;
++			goto fail_job;
++		}
++
++		if (copy_from_user(job->data_in,
++				   (void __user *)(uintptr_t)args->data,
++				   job->size_in)) {
++			ret = -EFAULT;
++			goto fail_job;
++		}
++	}
++
++	if (job->size_out) {
++		job->data_out = kzalloc(job->size_out, GFP_KERNEL);
++		if (!job->data_out) {
++			ret = -ENOMEM;
++			goto fail_job;
++		}
++	}
++
++	ret = apu_lookup_bos(dev, file_priv, args, job);
++	if (ret)
++		goto fail_job;
++
++	event = kzalloc(sizeof(*event), GFP_KERNEL);
++	if (event) {
++		event->base.length = sizeof(struct apu_job_event);
++		event->base.type = APU_JOB_COMPLETED;
++		event->job_event.out_sync = args->out_sync;
++		if (drm_event_reserve_init(dev, file_priv, &event->pending_event,
++					   &event->base) == 0) {
++			job->event = event;
++		} else {
++			kfree(event);
++			job->event = NULL;
++		}
++	}
++
++	ret = apu_job_push(file_priv, job);
++	if (ret) {
++		if (job->event) {
++			drm_event_cancel_free(dev, &job->event->pending_event);
++			job->event = NULL;
++		}
++		goto fail_job;
++	}
++
++	if (sync_out)
++		drm_syncobj_replace_fence(sync_out, job->render_done_fence);
++
++fail_job:
++	apu_job_put(job);
++fail_out_sync:
++	if (sync_out)
++		drm_syncobj_put(sync_out);
++
++	return ret;
++}
++
++int ioctl_gem_dequeue(struct drm_device *dev, void *data,
++		      struct drm_file *file_priv)
++{
++	struct drm_apu_gem_dequeue *args = data;
++	struct drm_syncobj *sync_out = NULL;
++	struct apu_job *entry, *job = NULL;
++	unsigned long flags;
++	int ret = 0;
++
++	if (!args->out_sync)
++		return -EINVAL;
++
++	sync_out = drm_syncobj_find(file_priv, args->out_sync);
++	if (!sync_out)
++		return -ENODEV;
++
++	spin_lock_irqsave(&complete_lock, flags);
++	list_for_each_entry(entry, &complete_node, node) {
++		if (entry->sync_out == sync_out) {
++			list_del(&entry->node);
++			job = entry;
++			break;
++		}
++	}
++	spin_unlock_irqrestore(&complete_lock, flags);
++
++	if (job) {
++		if (job->data_out && job->size_out) {
++			if (copy_to_user((void __user *)(uintptr_t)args->data,
++					 job->data_out, job->size_out))
++				ret = -EFAULT;
++			args->size = job->size_out;
++		} else {
++			args->size = 0;
++		}
++		args->result = job->result;
++		apu_job_put(job);
++	} else {
++		ret = -ENOENT;
++	}
++
++	drm_syncobj_put(sync_out);
++
++	return ret;
++}
++
++int ioctl_apu_state(struct drm_device *dev, void *data,
++		    struct drm_file *file_priv)
++{
++	struct apu_drm *apu = dev->dev_private;
++	struct drm_apu_state *args = data;
++	struct apu_core *core;
++
++	args->flags = 0;
++
++	core = get_apu_core(apu, args->device);
++	if (!core)
++		return -ENODEV;
++
++	apu_core_update_state(core);
++	args->flags |= core->flags;
++
++	return 0;
++}
+diff --git a/drivers/gpu/drm/apu/mtk_apu.c b/drivers/gpu/drm/apu/mtk_apu.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/gpu/drm/apu/mtk_apu.c
+@@ -0,0 +1,431 @@
++// SPDX-License-Identifier: GPL-2.0
++//
++// Copyright 2020 BayLibre SAS
++// Forward-ported & hardened for MT8183 on Linux 6.18.
++
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/iommu.h>
++#include <linux/iova.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/remoteproc.h>
++#include <linux/rpmsg.h>
++#include <linux/slab.h>
++
++#include <drm/apu_drm.h>
++
++#include "apu_internal.h"
++
++/*
++ * Firmware request, must be aligned with the one defined in firmware.
++ * @id: Request id, used in the case of reply, to find the pending request
++ * @cmd: The command id to execute in the firmware
++ * @result: The result of the command executed on the firmware
++ * @size_in: Input inline payload byte size
++ * @size_out: Max output inline payload byte size (request) / actual size (reply)
++ * @count: The number of shared GEM buffers
++ * @data: Inline input/output data followed by u32 device addresses and u32 sizes
++ */
++struct apu_dev_request {
++	u16 id;
++	u16 cmd;
++	u16 result;
++	u16 size_in;
++	u16 size_out;
++	u16 count;
++	u8 data[];
++} __packed;
++
++struct rpmsg_apu {
++	struct apu_core *core;
++	struct rpmsg_device *rpdev;
++};
++
++static void apu_of_platform_remove(struct platform_device *pdev);
++
++static int apu_rpmsg_callback(struct rpmsg_device *rpdev, void *data, int count,
++			      void *priv, u32 addr)
++{
++	struct rpmsg_apu *apu = dev_get_drvdata(&rpdev->dev);
++	struct apu_core *apu_core = apu->core;
++	struct apu_dev_request *hdr = data;
++
++	if (count < sizeof(*hdr))
++		return -EINVAL;
++
++	return apu_drm_callback(apu_core, hdr->id, data, count);
++}
++
++static int mtk_apu_register_core(struct apu_core *core)
++{
++	struct apu_drm *apu = core->apu;
++	struct drm_device *drm = &apu->base;
++	struct device *parent = core->dev->parent;
++
++	if (!apu->domain)
++		apu->domain = iommu_get_domain_for_dev(parent);
++	if (!apu->domain)
++		return -ENODEV;
++
++	/*
++	 * Do NOT attach drm->dev to parent's iommu_group or override its dma_ops:
++	 * GEM BOs are allocated cleanly via dma_direct and explicitly mapped into
++	 * apu->domain from the 0x70000000..0x7effffff IOVA window in apu_gem.c.
++	 */
++	return dma_coerce_mask_and_coherent(drm->dev, DMA_BIT_MASK(32));
++}
++
++static int mtk_apu_rpmsg_send(struct apu_job *job)
++{
++	struct apu_core *core = job->core;
++	struct rpmsg_apu *apu = apu_drm_priv(core);
++	struct rpmsg_device *rpdev;
++
++	if (!apu || !apu->rpdev)
++		return -ENODEV;
++	rpdev = apu->rpdev;
++
++	return rpmsg_send(rpdev->ept, job->request_data, job->request_len);
++}
++
++static int mtk_apu_handle_request(struct apu_job *job, void *data, int len)
++{
++	struct apu_dev_request *hdr = data;
++	u16 copy_len;
++
++	if (len < sizeof(*hdr))
++		return -EINVAL;
++
++	job->result = hdr->result;
++	if (job->size_out && job->data_out) {
++		copy_len = min(job->size_out, hdr->size_out);
++		if (len >= sizeof(*hdr) + job->size_in + copy_len)
++			memcpy(job->data_out, hdr->data + job->size_in, copy_len);
++		else
++			copy_len = 0;
++		job->size_out = copy_len;
++	} else {
++		job->size_out = 0;
++	}
++
++	return 0;
++}
++
++static int mtk_apu_rpmsg_alloc(struct apu_job *job)
++{
++	struct apu_dev_request *dev_req;
++	size_t size;
++	u32 *dev_req_da;
++	u32 *dev_req_buffer_size;
++	u32 i;
++
++	size = sizeof(*dev_req) + (sizeof(u32) * 2 * job->bo_count) +
++	       job->size_in + job->size_out;
++	dev_req = kzalloc(size, GFP_KERNEL);
++	if (!dev_req)
++		return -ENOMEM;
++
++	dev_req->id = job->id;
++	dev_req->cmd = job->cmd;
++	dev_req->size_in = job->size_in;
++	dev_req->size_out = job->size_out;
++	dev_req->count = job->bo_count;
++
++	if (job->size_in && job->data_in)
++		memcpy(dev_req->data, job->data_in, job->size_in);
++
++	if (job->bo_count) {
++		dev_req_da = (u32 *)(dev_req->data + job->size_in + job->size_out);
++		dev_req_buffer_size = dev_req_da + job->bo_count;
++
++		for (i = 0; i < job->bo_count; i++) {
++			struct apu_gem_object *obj = to_apu_bo(job->bos[i]);
++
++			dev_req_da[i] = obj->iova + obj->offset;
++			dev_req_buffer_size[i] = (u32)obj->size;
++		}
++	}
++
++	job->request_data = dev_req;
++	job->request_len = (int)size;
++
++	return 0;
++}
++
++static int mtk_apu_is_ready(struct apu_core *core)
++{
++	struct rpmsg_apu *apu;
++	struct rproc *rproc;
++
++	apu = apu_drm_priv(core);
++	if (!apu || !apu->rpdev)
++		return 0;
++
++	rproc = core->priv;
++	if (!rproc)
++		return 0;
++
++	return rproc->state == RPROC_RUNNING;
++}
++
++static int mtk_apu_power_on(struct apu_core *core)
++{
++	struct rproc *rproc = core->priv;
++	int ret, i;
++
++	if (!rproc)
++		return -ENODEV;
++
++	ret = rproc_boot(rproc);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < 200; i++) {
++		if (mtk_apu_is_ready(core) && READ_ONCE(core->sched))
++			return 0;
++		msleep(10);
++	}
++
++	rproc_shutdown(rproc);
++	return -ETIMEDOUT;
++}
++
++static void mtk_apu_power_off(struct apu_core *core)
++{
++	struct rproc *rproc = core->priv;
++
++	if (rproc)
++		rproc_shutdown(rproc);
++}
++
++static const struct apu_core_ops mtk_apu_ops = {
++	.register_core = mtk_apu_register_core,
++	.alloc_prepare_request = mtk_apu_rpmsg_alloc,
++	.send_request = mtk_apu_rpmsg_send,
++	.handle_request = mtk_apu_handle_request,
++	.is_ready = mtk_apu_is_ready,
++	.power_on = mtk_apu_power_on,
++	.power_off = mtk_apu_power_off,
++};
++
++static int apu_of_platform_probe(struct platform_device *pdev)
++{
++	struct apu_drm *apu;
++	struct of_phandle_iterator it;
++	u64 iova[2];
++	int ret;
++
++	apu = apu_dev_alloc(&pdev->dev);
++	if (!apu)
++		return -ENOMEM;
++
++	of_phandle_iterator_init(&it, pdev->dev.of_node, "remoteproc", NULL, 0);
++	while (of_phandle_iterator_next(&it) == 0) {
++		struct rproc *rproc = rproc_get_by_phandle(it.phandle);
++		struct apu_core *apu_core;
++
++		if (!rproc) {
++			of_node_put(it.node);
++			ret = -EPROBE_DEFER;
++			goto err_dev_remove;
++		}
++
++		apu_core = apu_core_alloc(apu, &mtk_apu_ops, rproc);
++		if (!apu_core) {
++			rproc_put(rproc);
++			of_node_put(it.node);
++			ret = -ENOMEM;
++			goto err_dev_remove;
++		}
++	}
++
++	ret = of_property_read_variable_u64_array(pdev->dev.of_node, "iova",
++						  iova, ARRAY_SIZE(iova),
++						  ARRAY_SIZE(iova));
++	if (ret != ARRAY_SIZE(iova) || !iova[1]) {
++		ret = -EINVAL;
++		goto err_dev_remove;
++	}
++
++	init_iova_domain(&apu->iovad, PAGE_SIZE, PHYS_PFN(iova[0]));
++	iova_domain_init_rcaches(&apu->iovad);
++	apu->iova_limit_pfn = PHYS_PFN(iova[0] + iova[1]) - 1;
++
++	ret = apu_dev_register(apu);
++	if (ret)
++		goto err_put_iovad;
++
++	dev_info(&pdev->dev, "MT8183 APU DRM initialized (iova=0x%llx..0x%llx)\n",
++		 iova[0], iova[0] + iova[1] - 1);
++
++	return 0;
++
++err_put_iovad:
++	put_iova_domain(&apu->iovad);
++err_dev_remove:
++	apu_of_platform_remove(pdev);
++	return ret;
++}
++
++static void apu_of_platform_remove(struct platform_device *pdev)
++{
++	struct apu_drm *apu = dev_get_drvdata(&pdev->dev);
++	struct apu_core *core, *tmp;
++
++	if (!apu)
++		return;
++
++	if (apu->base.registered) {
++		apu_dev_unregister(apu);
++		put_iova_domain(&apu->iovad);
++	}
++
++	list_for_each_entry_safe(core, tmp, &apu->cores, node) {
++		struct rproc *rproc = core->priv;
++
++		apu_core_free(core);
++		if (rproc)
++			rproc_put(rproc);
++	}
++}
++
++static const struct of_device_id apu_platform_of_match[] = {
++	{ .compatible = "mediatek,apu-drm" },
++	{ /* sentinel */ },
++};
++MODULE_DEVICE_TABLE(of, apu_platform_of_match);
++
++static struct platform_driver apu_platform_driver = {
++	.probe = apu_of_platform_probe,
++	.remove = apu_of_platform_remove,
++	.driver = {
++		.name = "mediatek-apu-drm",
++		.of_match_table = apu_platform_of_match,
++	},
++};
++
++static int apu_init_iovad(struct rproc *rproc, struct rpmsg_apu *apu)
++{
++	struct apu_drm *apu_drm = apu->core->apu;
++	struct rproc_mem_entry *carveout;
++	unsigned long base_pfn = apu_drm->iovad.start_pfn;
++	unsigned long limit_pfn = apu_drm->iova_limit_pfn;
++
++	if (apu->core->iovad_reserved)
++		return 0;
++
++	list_for_each_entry(carveout, &rproc->carveouts, node) {
++		unsigned long c_start, c_end;
++
++		if (!carveout->len || carveout->da == FW_RSC_ADDR_ANY)
++			continue;
++
++		c_start = PHYS_PFN(carveout->da);
++		c_end = PHYS_PFN(carveout->da + carveout->len - 1);
++		if (c_end < base_pfn || c_start > limit_pfn)
++			continue;
++
++		c_start = max(c_start, base_pfn);
++		c_end = min(c_end, limit_pfn);
++		if (!reserve_iova(&apu_drm->iovad, c_start, c_end)) {
++			dev_warn(&apu->rpdev->dev,
++				 "carveout iova 0x%x..0x%zx already reserved\n",
++				 carveout->da, carveout->da + carveout->len - 1);
++		}
++	}
++
++	apu->core->iovad_reserved = true;
++
++	return 0;
++}
++
++static int apu_rpmsg_probe(struct rpmsg_device *rpdev)
++{
++	struct rpmsg_apu *apu;
++	struct rproc *rproc;
++	int ret;
++
++	rproc = rproc_get_by_child(&rpdev->dev);
++	if (!rproc)
++		return -ENODEV;
++
++	apu = devm_kzalloc(&rpdev->dev, sizeof(*apu), GFP_KERNEL);
++	if (!apu)
++		return -ENOMEM;
++	apu->rpdev = rpdev;
++
++	apu->core = apu_find_core_by_priv(rproc);
++	if (!apu->core)
++		return -EPROBE_DEFER;
++
++	dev_set_drvdata(&rpdev->dev, apu);
++
++	ret = apu_core_register(&rproc->dev, apu->core, apu);
++	if (ret)
++		return ret;
++
++	ret = apu_init_iovad(rproc, apu);
++	if (ret) {
++		apu_core_remove(apu->core);
++		return ret;
++	}
++
++	dev_info(&rpdev->dev, "APU RPMsg channel bound (device_id=%d)\n",
++		 apu->core->device_id);
++
++	return 0;
++}
++
++static void apu_rpmsg_remove(struct rpmsg_device *rpdev)
++{
++	struct rpmsg_apu *apu = dev_get_drvdata(&rpdev->dev);
++
++	if (apu && apu->core)
++		apu_core_remove(apu->core);
++}
++
++static const struct rpmsg_device_id apu_rpmsg_match[] = {
++	{ "rpmsg-mt8183-apu0" },
++	{ "rpmsg-mt8183-apu1" },
++	{}
++};
++MODULE_DEVICE_TABLE(rpmsg, apu_rpmsg_match);
++
++static struct rpmsg_driver apu_rpmsg_driver = {
++	.probe = apu_rpmsg_probe,
++	.remove = apu_rpmsg_remove,
++	.callback = apu_rpmsg_callback,
++	.id_table = apu_rpmsg_match,
++	.drv = {
++		.name = "apu_rpmsg",
++	},
++};
++
++static int __init apu_rpmsg_init(void)
++{
++	int ret;
++
++	ret = platform_driver_register(&apu_platform_driver);
++	if (ret)
++		return ret;
++
++	ret = register_rpmsg_driver(&apu_rpmsg_driver);
++	if (ret)
++		platform_driver_unregister(&apu_platform_driver);
++
++	return ret;
++}
++module_init(apu_rpmsg_init);
++
++static void __exit apu_rpmsg_exit(void)
++{
++	unregister_rpmsg_driver(&apu_rpmsg_driver);
++	platform_driver_unregister(&apu_platform_driver);
++}
++module_exit(apu_rpmsg_exit);
++
++MODULE_LICENSE("GPL");
++MODULE_AUTHOR("Alexandre Bailon");
++MODULE_DESCRIPTION("MediaTek MT8183 APU RPMsg/DRM glue driver");

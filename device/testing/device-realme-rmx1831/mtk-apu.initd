@@ -1,0 +1,21 @@
+#!/sbin/openrc-run
+
+name="mtk-apu"
+description="Boot MediaTek MT8183/MT6771 dual-core VP6 APU"
+
+depend() {
+	need localmount
+	after modules udev-postmount
+}
+
+start() {
+	ebegin "Starting MediaTek VP6 APU"
+	/usr/bin/mtk-apu-ctl start
+	eend $?
+}
+
+stop() {
+	ebegin "Stopping MediaTek VP6 APU"
+	/usr/bin/mtk-apu-ctl stop
+	eend $?
+}
