@@ -1,7 +1,7 @@
 maintainer="Jack 'Kekzoz' Knightly <J__A__K@hotmail.com>"
 pkgname=linux-postmarketos-mediatek-mt6771
 pkgver=7.3_rc3
-pkgrel=45
+pkgrel=61
 pkgdesc="Upstream kernel for MT6771-based devices"
 arch="aarch64"
 url="https://git.kernel.org"
@@ -46,6 +46,7 @@ source="https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/snapsho
 	0021-i2c-mt65xx-add-ch-offset-support.patch
 	0022-media-mtk-mdp3-fix-mt8183-scp-abi.patch
 	0023-media-mtk-vcodec-enc-mt6771-ap-hw-write.patch
+	0024-media-mtk-vcodec-dec-mt6771-ap-hw-decode.patch
 	config-${pkgname#linux-}.$arch
 	mtk-consys-7.3.tar.gz
 "
@@ -142,6 +143,7 @@ ee152ded4d97dcb3ef7d3a70319031138747bfb3e21b2498a26b755cf46faa19900bee4eadaa8a33
 fb5f596d648c00c5a4f711ddf7e49df94a05fcf23f233c7478573471e79c7c6a51953c48ba61c807190ebd91282357562b34101231bfd3d2d3d876d99460ea63  0021-i2c-mt65xx-add-ch-offset-support.patch
 02f62eacc2c26bc4db539d6e3b2394bfff38bc10d6cdb730d887080bf0ec46983ac918d14a0944aa1df375d6b6c7b9ee158e831d6e2834732a52730f4767d34a  0022-media-mtk-mdp3-fix-mt8183-scp-abi.patch
 e3be8cdd0ec3d055cf858a5a4428750b20668e2b03c117242124f1c857028f4db67b5b412e9adfb9c566d72985eb8ead651f5937fcada537b394cace590c5631  0023-media-mtk-vcodec-enc-mt6771-ap-hw-write.patch
+9a24042faf6eb6682ca5ca209ca8113ede9f6a39bb1d2c0600bf978bf6b7531cfd48316635548564f11363a8d4a51c28299ebac6fe66dc315a92d7fcfbf2cdfc  0024-media-mtk-vcodec-dec-mt6771-ap-hw-decode.patch
 2687767b181fe081e9693a62ede3cdea2bdb33c1cb14c1d6fe9a97ca1e1cd9b5aec1eed26cdd91691cac79273d1f2628f645cb14a971451a1341d3002b10b6ae  config-postmarketos-mediatek-mt6771.aarch64
 c9de9fbeec23052363d9dc64f58b105d6ee39b9f35b9d938803f450cfaaed46212221d8cb9d5b18911a036f97cab084d5f3365bb4a722b581c42e2c53a9075e6  mtk-consys-7.3.tar.gz
 "
