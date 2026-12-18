@@ -37,7 +37,7 @@ diff --git a/drivers/remoteproc/mtk_apu_rproc.c b/drivers/remoteproc/mtk_apu_rpr
 new file mode 100644
 --- /dev/null
 +++ b/drivers/remoteproc/mtk_apu_rproc.c
-@@ -0,0 +1,991 @@
+@@ -0,0 +1,1056 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Copyright (C) 2020 BayLibre SAS
@@ -292,31 +292,78 @@ new file mode 100644
 +	mutex_unlock(&vpu_dvfs_lock);
 +}
 +
++static void mtk_vpu_clks_on_locked(struct mtk_vpu_rproc *vpu_rproc);
++static void mtk_vpu_clks_off_locked(struct mtk_vpu_rproc *vpu_rproc);
++
++static bool mtk_vpu_is_dsp_idle_locked(struct mtk_vpu_rproc *vpu_rproc)
++{
++	struct mtk_apu_shm_ctrl *ctrl = vpu_rproc->shm_ctrl;
++
++	lockdep_assert_held(&vpu_rproc->kick_lock);
++	return (vpu_read32(vpu_rproc, DONE_ST) & DONE_ST_PWAITMODE) &&
++	       (!ctrl || READ_ONCE(ctrl->magic) != APU_SHM_MAGIC ||
++		READ_ONCE(ctrl->sleeping));
++}
++
 +static void mtk_vpu_dvfs_work(struct work_struct *work)
 +{
 +	struct mtk_vpu_rproc *vpu_rproc =
 +		container_of(work, struct mtk_vpu_rproc, dvfs_work.work);
-+	unsigned long target_hz;
++	unsigned long target_hz, flags;
 +	u64 now, fast_until;
++	bool can_gate = false;
 +
 +	if (!READ_ONCE(vpu_rproc->running))
 +		return;
 +
 +	now = ktime_get_ns();
 +	fast_until = READ_ONCE(vpu_rproc->fast_until_ns);
-+	if (!READ_ONCE(dvfs_enable) || now < fast_until) {
-+		mtk_vpu_pick_opp(vpu_rproc, mtk_vpu_target_max_hz(vpu_rproc), &target_hz);
-+		if (READ_ONCE(vpu_rproc->cur_dsp_hz) != target_hz)
-+			mtk_vpu_set_opp_hz(vpu_rproc, target_hz, true);
-+		if (READ_ONCE(dvfs_enable) && now < fast_until)
-+			mod_delayed_work(system_wq, &vpu_rproc->dvfs_work,
-+					 nsecs_to_jiffies(fast_until - now) + 1);
++	if (now < fast_until) {
++		if (READ_ONCE(dvfs_enable)) {
++			mtk_vpu_pick_opp(vpu_rproc, mtk_vpu_target_max_hz(vpu_rproc), &target_hz);
++			if (READ_ONCE(vpu_rproc->cur_dsp_hz) != target_hz)
++				mtk_vpu_set_opp_hz(vpu_rproc, target_hz, true);
++		}
++		mod_delayed_work(system_wq, &vpu_rproc->dvfs_work,
++				 nsecs_to_jiffies(fast_until - now) + 1);
 +		return;
 +	}
 +
-+	mtk_vpu_pick_opp(vpu_rproc, mtk_vpu_target_idle_hz(vpu_rproc), &target_hz);
-+	if (READ_ONCE(vpu_rproc->cur_dsp_hz) != target_hz)
-+		mtk_vpu_set_opp_hz(vpu_rproc, target_hz, true);
++	spin_lock_irqsave(&vpu_rproc->kick_lock, flags);
++	if (READ_ONCE(vpu_rproc->running) && !vpu_rproc->clks_gated)
++		can_gate = mtk_vpu_is_dsp_idle_locked(vpu_rproc) &&
++			   ktime_get_ns() >= vpu_rproc->fast_until_ns;
++	else
++		can_gate = true;
++	spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
++
++	if (!can_gate) {
++		if (READ_ONCE(dvfs_enable)) {
++			mtk_vpu_pick_opp(vpu_rproc, mtk_vpu_target_max_hz(vpu_rproc), &target_hz);
++			if (READ_ONCE(vpu_rproc->cur_dsp_hz) != target_hz)
++				mtk_vpu_set_opp_hz(vpu_rproc, target_hz, true);
++		}
++		mod_delayed_work(system_wq, &vpu_rproc->dvfs_work,
++				 msecs_to_jiffies(20));
++		return;
++	}
++
++	if (READ_ONCE(dvfs_enable)) {
++		mtk_vpu_pick_opp(vpu_rproc, mtk_vpu_target_idle_hz(vpu_rproc), &target_hz);
++		if (READ_ONCE(vpu_rproc->cur_dsp_hz) != target_hz)
++			mtk_vpu_set_opp_hz(vpu_rproc, target_hz, false);
++	}
++
++	spin_lock_irqsave(&vpu_rproc->kick_lock, flags);
++	if (READ_ONCE(vpu_rproc->running) && !vpu_rproc->clks_gated &&
++	    ktime_get_ns() >= vpu_rproc->fast_until_ns) {
++		if (mtk_vpu_is_dsp_idle_locked(vpu_rproc))
++			mtk_vpu_clks_off_locked(vpu_rproc);
++		else
++			mod_delayed_work(system_wq, &vpu_rproc->dvfs_work,
++					 msecs_to_jiffies(20));
++	}
++	spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
 +}
 +
 +static void mtk_vpu_clks_on_locked(struct mtk_vpu_rproc *vpu_rproc)
@@ -393,9 +440,7 @@ new file mode 100644
 +		vpu_rproc->fast_until_ns = now + 20ULL * NSEC_PER_MSEC;
 +
 +	ctrl = vpu_rproc->shm_ctrl;
-+	dsp_idle = (vpu_read32(vpu_rproc, DONE_ST) & DONE_ST_PWAITMODE) &&
-+		   (!ctrl || READ_ONCE(ctrl->magic) != APU_SHM_MAGIC ||
-+		    READ_ONCE(ctrl->sleeping));
++	dsp_idle = mtk_vpu_is_dsp_idle_locked(vpu_rproc);
 +
 +	/*
 +	 * Note: virtio_rpmsg_bus does not drain svq (vring 1) inside
@@ -533,7 +578,7 @@ new file mode 100644
 +	WRITE_ONCE(vpu_rproc->running, true);
 +	WRITE_ONCE(vpu_rproc->kick_ns, ktime_get_ns());
 +	WRITE_ONCE(vpu_rproc->fast_until_ns,
-+		   READ_ONCE(vpu_rproc->kick_ns) + 1000ULL * NSEC_PER_MSEC);
++		   READ_ONCE(vpu_rproc->kick_ns) + 50ULL * NSEC_PER_MSEC);
 +	mtk_vpu_schedule_hrtimer(vpu_rproc, 1000);
 +
 +	return 0;
@@ -608,11 +653,12 @@ new file mode 100644
 +	WRITE_ONCE(vpu_rproc->fast_until_ns, now + 25ULL * NSEC_PER_MSEC);
 +	spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
 +
-+	if (READ_ONCE(dvfs_enable)) {
++	if (READ_ONCE(dvfs_enable) || READ_ONCE(idle_clk_gate)) {
 +		unsigned long want = mtk_vpu_target_max_hz(vpu_rproc);
 +
 +		mod_delayed_work(system_wq, &vpu_rproc->dvfs_work,
-+				 (READ_ONCE(vpu_rproc->cur_dsp_hz) != want)
++				 (READ_ONCE(dvfs_enable) &&
++				  READ_ONCE(vpu_rproc->cur_dsp_hz) != want)
 +				 ? 0 : msecs_to_jiffies(30));
 +	}
 +	mtk_vpu_schedule_hrtimer(vpu_rproc, 150);
@@ -639,6 +685,10 @@ new file mode 100644
 +	u32 st;
 +
 +	spin_lock_irqsave(&vpu_rproc->kick_lock, flags);
++	if (!READ_ONCE(vpu_rproc->running)) {
++		spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
++		return IRQ_NONE;
++	}
 +	mtk_vpu_clks_on_locked(vpu_rproc);
 +	/* APMCU_INT (0x114 bit 0) is active-low (0 = asserted, 1 = cleared) */
 +	st = vpu_read32(vpu_rproc, CORE_XTENSA_INT);
@@ -658,9 +708,24 @@ new file mode 100644
 +static irqreturn_t mtk_vpu_rproc_isr_thread(int irq, void *data)
 +{
 +	struct rproc *rproc = data;
++	struct mtk_vpu_rproc *vpu_rproc = rproc->priv;
++	unsigned long flags;
++	u64 now;
 +
++	hrtimer_try_to_cancel(&vpu_rproc->poll_timer);
 +	rproc_vq_interrupt(rproc, 0);
 +	rproc_vq_interrupt(rproc, 1);
++
++	if (READ_ONCE(vpu_rproc->running)) {
++		now = ktime_get_ns();
++		spin_lock_irqsave(&vpu_rproc->kick_lock, flags);
++		vpu_rproc->fast_until_ns = max(vpu_rproc->fast_until_ns,
++					       now + 25ULL * NSEC_PER_MSEC);
++		spin_unlock_irqrestore(&vpu_rproc->kick_lock, flags);
++		if (READ_ONCE(dvfs_enable) || READ_ONCE(idle_clk_gate))
++			mod_delayed_work(system_wq, &vpu_rproc->dvfs_work,
++					 msecs_to_jiffies(30));
++	}
 +
 +	return IRQ_HANDLED;
 +}

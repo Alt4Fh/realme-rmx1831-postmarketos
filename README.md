@@ -1,14 +1,14 @@
 # Realme U1 (realme-rmx1831) — Mainline Linux & postmarketOS Port
 
-postmarketOS device, firmware, and mainline Linux (`7.3-rc3`, `linux-postmarketos-mediatek-mt6771` `r70`) port packages for the **Realme U1 (`RMX1831`, MediaTek MT6771 Helio P70 + MT6358 PMIC)**.
+postmarketOS device, firmware, and mainline Linux (`7.3-rc3`, `linux-postmarketos-mediatek-mt6771` `r71`) port packages for the **Realme U1 (`RMX1831`, MediaTek MT6771 Helio P70 + MT6358 PMIC)**.
 
 ## Contents
 
 Structured to overlay directly onto a `pmaports` tree:
 
 - `device/testing/device-realme-rmx1831/` — Device package (`deviceinfo`, `kernel-cmdline.conf`, `mtk-wifi.initd`, `wmt_loader.c`, `fmradio.c`, `fmradio-app` + `fmradio.desktop`, `otgpower` + udev rule, `93-realme-rmx1831-consys.rules`, `plasmamobilerc` notch/cutout spacing, ALSA UCM2 profile `mt6771_mt6358_tfa9890` + `HiFi.conf`, audio udev rule, `opengps` + `opengps.initd` + `/usr/bin/gps-status`, and `libmtk_apu.so` + `mtk-apu-test` + `mtk-apu-ctl` + `mtk-apu.initd` + `mtk_apu.py`/`bench_nn.py` in `/usr/lib/apu/`)
-- `device/testing/firmware-realme-rmx1831/` — Wi-Fi / BT / FM (`MT6631` patches & `fm_cust.cfg`) / GPS (`mt6771_gps.bin` `B178` DSP firmware, `MNL.bin`) / APU (`apu0.elf`, `apu1.elf` open-source Xtensa VP6 firmware) CONSYS & Himax HX83112A touchscreen firmware bundle (`r7`)
-- `device/testing/linux-postmarketos-mediatek-mt6771/` — Mainline `7.3_rc3-r70` kernel `APKBUILD`, `config-postmarketos-mediatek-mt6771.aarch64`, `mtk-consys-7.3.tar.gz`, and patch series (`0001`–`0029`, excluding `0008`)
+- `device/testing/firmware-realme-rmx1831/` — Wi-Fi / BT / FM (`MT6631` patches & `fm_cust.cfg`) / GPS (`mt6771_gps.bin` `B178` DSP firmware, `MNL.bin`) / APU (`apu0.elf`, `apu1.elf` open-source Xtensa VP6 firmware) CONSYS & Himax HX83112A touchscreen firmware bundle (`r8`)
+- `device/testing/linux-postmarketos-mediatek-mt6771/` — Mainline `7.3_rc3-r71` kernel `APKBUILD`, `config-postmarketos-mediatek-mt6771.aarch64`, `mtk-consys-7.3.tar.gz`, and patch series (`0001`–`0029`, excluding `0008`)
 
 ## Hardware Support Status (Mainline 7.3-rc3)
 
@@ -22,7 +22,7 @@ Verified on `realme-rmx1831`:
 - **Connectivity & FM Radio:** Wi-Fi (`wlan0`), Bluetooth, and `MT6631` FM Radio (`fmradio_drv` -> `/dev/fm`, `FM_IOCTL_SOFT_MUTE_TUNE` seek/scan, and `CONNSYS_I2S` + 2ch ASRC AFE audio via `0025`, plus `/usr/bin/fmradio` and **FM Radio** GTK4/Libadwaita app `/usr/bin/fmradio-app`) via `mtk-consys-7.3` + `wmt_loader`
 - **Sensors & Media:** Accelerometer (`LIS2HH12` SPI), magnetometer (`AK09918`), proximity + ALS (`STK3332` + `TSL2540` via `0015` + `0017`), hardware JPEG/MDP3/H.264 video encode & decode (`mtk-jpeg-enc`, `mtk-mdp3`, `mtk-vcodec-enc` via `0023`, `mtk-vcodec-dec` via `0024`)
 - **Haptics, Flash & USB OTG:** MT6358 vibrator (`regulator-haptic`), `LM3642`/`AW3642` torch & flash LED (`0019`), dual-role USB OTG with `otgpower` VBUS toggle (`0020`, `device-realme-rmx1831` `r24`)
-- **APU / NPU (Dual-Core Vision P6 DSPs):** Open-source Xtensa LX7/VP6 SIMD firmware (`apu0.elf`/`apu1.elf` with 512-bit `MULPA`/`VLD64`/`VST64` direct-store `4x32`/`4x16` + fused-bias requant, pre-unpacked TCM Conv2D, iDMA double-buffering, `WAITI 0` idle sleep, `TCM_PINGPONG`, and quantized `CONV2D_I8`/`DWCONV2D_I8`/`GEMM_I8`/`AVGPOOL_I8`/`MAXPOOL_I8`/`ADD_I8`/`LUT_I8` `EXEC_GRAPH` ops — `279.54` MOPS 1C / `437.08` MOPS 2C on `bench_nn.py`), `mtk_apu_rproc` (`0026`, idle clock-gating + `clk_set_parent` OPP DVFS across `525/450/416/364/312/208` MHz), `drm_apu`/`drm_mtk_apu` (`/dev/dri/renderD129` via `0027`, `0028`, `0029`, on-demand `rproc_boot`/`rproc_shutdown` `autosuspend_ms`), `mtk-apu.initd` (`mtk-apu-ctl`), `libmtk_apu.so`, `mtk-apu-test`, and `mtk_apu.py`/`bench_nn.py` (`Tinnci/mt8183-apu` port — keep for local/personal builds per upstream AI policy)
+- **APU / NPU (Dual-Core Vision P6 DSPs):** Open-source Xtensa LX7/VP6 SIMD firmware (`apu0.elf`/`apu1.elf` with 512-bit `MULPA`/`VLD64`/`VST64` direct-store `4x32`/`4x16` + fused-bias requant, pre-unpacked TCM Conv2D, iDMA double-buffering, `WAITI 0` idle sleep, `TIE2APB` `APMCU_INT` hardware IRQ signaling, `TCM_PINGPONG`, and quantized `CONV2D_I8`/`DWCONV2D_I8`/`GEMM_I8`/`AVGPOOL_I8`/`MAXPOOL_I8`/`ADD_I8`/`LUT_I8` `EXEC_GRAPH` ops — `279.54` MOPS 1C / `437.08` MOPS 2C on `32x EXEC_GRAPH`, `193.3 us`/RPC small-RPC latency), `mtk_apu_rproc` (`0026`, true VP6 → ARM `GIC_SPI 292/293` hardware IRQ mode + idle clock-gating + `clk_set_parent` OPP DVFS across `525/450/416/364/312/208` MHz), `drm_apu`/`drm_mtk_apu` (`/dev/dri/renderD129` via `0027`, `0028`, `0029`, on-demand `rproc_boot`/`rproc_shutdown` `autosuspend_ms`), `mtk-apu.initd` (`mtk-apu-ctl`), `libmtk_apu.so`, `mtk-apu-test`, and `mtk_apu.py`/`bench_nn.py` (`Tinnci/mt8183-apu` port — keep for local/personal builds per upstream AI policy)
 
 ## Not Working
 
