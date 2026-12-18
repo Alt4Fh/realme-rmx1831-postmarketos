@@ -22,6 +22,14 @@ struct mtk_apu_ctx {
 	pthread_mutex_t ioctl_lock;
 };
 
+struct mtk_apu_job {
+	mtk_apu_ctx_t *ctx;
+	uint32_t sync_handle;
+	uint16_t max_out;
+	uint32_t bo_count;
+	mtk_apu_bo_t *bos[16];
+};
+
 static int xioctl(int fd, unsigned long req, void *arg)
 {
 	int ret;
@@ -220,31 +228,44 @@ int mtk_apu_bo_read(mtk_apu_bo_t *bo, void *dst, size_t len)
 	return 0;
 }
 
-int mtk_apu_exec(mtk_apu_ctx_t *ctx, uint32_t core, uint32_t cmd,
-		 mtk_apu_bo_t **bos, uint32_t bo_count,
-		 const void *in_data, uint16_t in_size,
-		 void *out_data, uint16_t *out_size,
-		 uint16_t *fw_result, int timeout_ms)
+mtk_apu_job_t *mtk_apu_submit(mtk_apu_ctx_t *ctx, uint32_t core, uint32_t cmd,
+			      mtk_apu_bo_t **bos, uint32_t bo_count,
+			      const void *in_data, uint16_t in_size,
+			      uint16_t max_out)
 {
-	if (!ctx)
-		return -EINVAL;
-	if (bo_count > 16)
-		return -EINVAL;
+	if (!ctx || bo_count > 16U) {
+		errno = EINVAL;
+		return NULL;
+	}
+
+	mtk_apu_job_t *job = calloc(1, sizeof(*job));
+	if (!job)
+		return NULL;
+	job->ctx = ctx;
+	job->max_out = max_out;
+	job->bo_count = bo_count;
 
 	uint32_t handles[16];
 	for (uint32_t i = 0; i < bo_count; i++) {
-		if (!bos || !bos[i])
-			return -EINVAL;
+		if (!bos || !bos[i]) {
+			free(job);
+			errno = EINVAL;
+			return NULL;
+		}
+		job->bos[i] = bos[i];
 		handles[i] = bos[i]->handle;
 		mtk_apu_bo_sync(bos[i], 1);
 	}
 
 	struct drm_syncobj_create sync_create = { .flags = 0 };
 	int ret = xioctl(ctx->fd, DRM_IOCTL_SYNCOBJ_CREATE, &sync_create);
-	if (ret < 0)
-		return ret;
+	if (ret < 0) {
+		free(job);
+		errno = -ret;
+		return NULL;
+	}
+	job->sync_handle = sync_create.handle;
 
-	uint16_t max_out = out_size ? *out_size : 0;
 	struct drm_apu_gem_queue q = {
 		.device = core,
 		.cmd = cmd,
@@ -257,17 +278,34 @@ int mtk_apu_exec(mtk_apu_ctx_t *ctx, uint32_t core, uint32_t cmd,
 	};
 
 	ret = xioctl(ctx->fd, DRM_IOCTL_APU_GEM_QUEUE, &q);
-	if (ret < 0)
-		goto destroy_sync;
+	if (ret < 0) {
+		struct drm_syncobj_destroy sd = { .handle = job->sync_handle };
+		xioctl(ctx->fd, DRM_IOCTL_SYNCOBJ_DESTROY, &sd);
+		free(job);
+		errno = -ret;
+		return NULL;
+	}
 
-	int64_t abs_ns = (int64_t)(now_ns() + (uint64_t)timeout_ms * 1000000ULL);
+	return job;
+}
+
+int mtk_apu_wait(mtk_apu_job_t *job, void *out_data, uint16_t *out_size,
+		 uint16_t *fw_result, int timeout_ms)
+{
+	if (!job || !job->ctx)
+		return -EINVAL;
+
+	mtk_apu_ctx_t *ctx = job->ctx;
+	uint16_t max_out = out_size ? *out_size : job->max_out;
+	int64_t abs_ns = (int64_t)(now_ns() +
+		(uint64_t)(timeout_ms > 0 ? timeout_ms : 20000) * 1000000ULL);
 	struct drm_syncobj_wait wait = {
-		.handles = (uint64_t)(uintptr_t)&sync_create.handle,
+		.handles = (uint64_t)(uintptr_t)&job->sync_handle,
 		.count_handles = 1,
 		.timeout_nsec = abs_ns,
 		.flags = DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL,
 	};
-	ret = xioctl(ctx->fd, DRM_IOCTL_SYNCOBJ_WAIT, &wait);
+	int ret = xioctl(ctx->fd, DRM_IOCTL_SYNCOBJ_WAIT, &wait);
 	if (ret < 0)
 		goto destroy_sync;
 
@@ -278,7 +316,7 @@ int mtk_apu_exec(mtk_apu_ctx_t *ctx, uint32_t core, uint32_t cmd,
 	}
 
 	struct drm_apu_gem_dequeue dq = {
-		.out_sync = sync_create.handle,
+		.out_sync = job->sync_handle,
 		.result = 0,
 		.size = max_out,
 		.data = out_data ? (uint64_t)(uintptr_t)out_data : 0,
@@ -293,8 +331,8 @@ int mtk_apu_exec(mtk_apu_ctx_t *ctx, uint32_t core, uint32_t cmd,
 	if (ret < 0)
 		goto destroy_sync;
 
-	for (uint32_t i = 0; i < bo_count; i++)
-		mtk_apu_bo_sync(bos[i], 0);
+	for (uint32_t i = 0; i < job->bo_count; i++)
+		mtk_apu_bo_sync(job->bos[i], 0);
 
 	if (out_size)
 		*out_size = dq.size;
@@ -303,10 +341,25 @@ int mtk_apu_exec(mtk_apu_ctx_t *ctx, uint32_t core, uint32_t cmd,
 
 destroy_sync:
 	{
-		struct drm_syncobj_destroy sd = { .handle = sync_create.handle };
+		struct drm_syncobj_destroy sd = { .handle = job->sync_handle };
 		xioctl(ctx->fd, DRM_IOCTL_SYNCOBJ_DESTROY, &sd);
 	}
+	free(job);
 	return ret;
+}
+
+int mtk_apu_exec(mtk_apu_ctx_t *ctx, uint32_t core, uint32_t cmd,
+		 mtk_apu_bo_t **bos, uint32_t bo_count,
+		 const void *in_data, uint16_t in_size,
+		 void *out_data, uint16_t *out_size,
+		 uint16_t *fw_result, int timeout_ms)
+{
+	uint16_t max_out = out_size ? *out_size : 0;
+	mtk_apu_job_t *job = mtk_apu_submit(ctx, core, cmd, bos, bo_count,
+					    in_data, in_size, max_out);
+	if (!job)
+		return -errno;
+	return mtk_apu_wait(job, out_data, out_size, fw_result, timeout_ms);
 }
 
 int mtk_apu_get_info(mtk_apu_ctx_t *ctx, uint32_t core, struct apu_info_reply *info)
@@ -607,20 +660,24 @@ uint64_t mtk_apu_bo_da(mtk_apu_bo_t *bo)
 	return bo ? bo->da : 0ULL;
 }
 
-int mtk_apu_exec_graph(mtk_apu_ctx_t *ctx, uint32_t core,
-		       mtk_apu_bo_t *bo_steps, uint32_t num_steps,
-		       mtk_apu_bo_t **data_bos, uint32_t data_bo_count,
-		       uint32_t flags, uint32_t *cycles_out, int timeout_ms)
+mtk_apu_job_t *mtk_apu_exec_graph_submit(mtk_apu_ctx_t *ctx, uint32_t core,
+					 mtk_apu_bo_t *bo_steps, uint32_t num_steps,
+					 mtk_apu_bo_t **data_bos, uint32_t data_bo_count,
+					 uint32_t flags)
 {
 	if (!ctx || !bo_steps || num_steps == 0U || !data_bos ||
-	    data_bo_count == 0U || data_bo_count > 15U)
-		return -EINVAL;
+	    data_bo_count == 0U || data_bo_count > 15U) {
+		errno = EINVAL;
+		return NULL;
+	}
 
 	mtk_apu_bo_t *bos[16];
 	bos[0] = bo_steps;
 	for (uint32_t i = 0; i < data_bo_count; i++) {
-		if (!data_bos[i])
-			return -EINVAL;
+		if (!data_bos[i]) {
+			errno = EINVAL;
+			return NULL;
+		}
 		bos[1U + i] = data_bos[i];
 	}
 
@@ -628,12 +685,16 @@ int mtk_apu_exec_graph(mtk_apu_ctx_t *ctx, uint32_t core,
 		.num_steps = num_steps,
 		.flags = flags,
 	};
+	return mtk_apu_submit(ctx, core, APU_CMD_EXEC_GRAPH, bos, 1U + data_bo_count,
+			      &args, sizeof(args), (uint16_t)sizeof(struct apu_gemm_i8_reply));
+}
+
+int mtk_apu_exec_graph_wait(mtk_apu_job_t *job, uint32_t *cycles_out, int timeout_ms)
+{
 	struct apu_gemm_i8_reply rep = {0};
 	uint16_t out_sz = sizeof(rep);
 	uint16_t fw_res = 0;
-	int ret = mtk_apu_exec(ctx, core, APU_CMD_EXEC_GRAPH, bos, 1U + data_bo_count,
-			       &args, sizeof(args), &rep, &out_sz, &fw_res,
-			       timeout_ms > 0 ? timeout_ms : 20000);
+	int ret = mtk_apu_wait(job, &rep, &out_sz, &fw_res, timeout_ms);
 	if (ret == 0 && fw_res == 0) {
 		if (cycles_out)
 			*cycles_out = rep.cycles;
@@ -641,4 +702,239 @@ int mtk_apu_exec_graph(mtk_apu_ctx_t *ctx, uint32_t core,
 		ret = -EIO;
 	}
 	return ret;
+}
+
+int mtk_apu_exec_graph(mtk_apu_ctx_t *ctx, uint32_t core,
+		       mtk_apu_bo_t *bo_steps, uint32_t num_steps,
+		       mtk_apu_bo_t **data_bos, uint32_t data_bo_count,
+		       uint32_t flags, uint32_t *cycles_out, int timeout_ms)
+{
+	mtk_apu_job_t *job = mtk_apu_exec_graph_submit(ctx, core, bo_steps, num_steps,
+							 data_bos, data_bo_count, flags);
+	if (!job)
+		return -errno;
+	return mtk_apu_exec_graph_wait(job, cycles_out, timeout_ms);
+}
+
+struct dual_conv_slice {
+	mtk_apu_bo_t *bo_in;
+	mtk_apu_bo_t *bo_flt;
+	mtk_apu_bo_t *bo_out;
+	mtk_apu_bo_t *bo_bias;
+	mtk_apu_job_t *job;
+	size_t out_bytes;
+	uint8_t *dst_ptr;
+};
+
+static int submit_conv_slice(mtk_apu_ctx_t *ctx, uint32_t core,
+			     const int8_t *in_ptr, size_t sz_in,
+			     const int8_t *flt, size_t sz_flt,
+			     const int32_t *bias, size_t sz_bias,
+			     int8_t *dst_ptr, size_t sz_out,
+			     const struct apu_conv2d_i8_args *cfg,
+			     int depthwise, struct dual_conv_slice *sl)
+{
+	memset(sl, 0, sizeof(*sl));
+	sl->bo_in = mtk_apu_bo_alloc(ctx, sz_in);
+	sl->bo_flt = mtk_apu_bo_alloc(ctx, sz_flt);
+	sl->bo_out = mtk_apu_bo_alloc(ctx, sz_out);
+	sl->bo_bias = bias ? mtk_apu_bo_alloc(ctx, sz_bias) : NULL;
+	if (!sl->bo_in || !sl->bo_flt || !sl->bo_out || (bias && !sl->bo_bias))
+		return -ENOMEM;
+
+	memcpy(sl->bo_in->map, in_ptr, sz_in);
+	memcpy(sl->bo_flt->map, flt, sz_flt);
+	if (bias)
+		memcpy(sl->bo_bias->map, bias, sz_bias);
+
+	sl->out_bytes = sz_out;
+	sl->dst_ptr = (uint8_t *)dst_ptr;
+	mtk_apu_bo_t *bos[4] = { sl->bo_in, sl->bo_flt, sl->bo_out, sl->bo_bias };
+	sl->job = mtk_apu_submit(ctx, core,
+				 depthwise ? APU_CMD_DEPTHWISE_CONV2D_I8 : APU_CMD_CONV2D_I8,
+				 bos, bias ? 4U : 3U, cfg, sizeof(*cfg),
+				 (uint16_t)sizeof(struct apu_gemm_i8_reply));
+	return sl->job ? 0 : -errno;
+}
+
+static void free_conv_slice(mtk_apu_ctx_t *ctx, struct dual_conv_slice *sl)
+{
+	mtk_apu_bo_free(ctx, sl->bo_in);
+	mtk_apu_bo_free(ctx, sl->bo_flt);
+	mtk_apu_bo_free(ctx, sl->bo_out);
+	mtk_apu_bo_free(ctx, sl->bo_bias);
+}
+
+int mtk_apu_conv2d_i8_dual(mtk_apu_ctx_t *ctx,
+			   const int8_t *inp, const int8_t *flt, const int32_t *bias,
+			   int8_t *out, const struct apu_conv2d_i8_args *cfg,
+			   int depthwise, uint32_t *cycles0_out, uint32_t *cycles1_out)
+{
+	if (!ctx || !inp || !flt || !out || !cfg)
+		return -EINVAL;
+	if (cfg->out_h < 2U) {
+		if (cycles1_out)
+			*cycles1_out = 0;
+		return mtk_apu_conv2d_i8(ctx, 0, inp, flt, bias, out, cfg, depthwise, cycles0_out);
+	}
+
+	uint32_t out_ch = depthwise ? cfg->in_c : cfg->out_c;
+	size_t in_row = (size_t)cfg->in_w * cfg->in_c;
+	size_t out_row = (size_t)cfg->out_w * out_ch;
+	size_t sz_flt = (size_t)cfg->kh * cfg->kw *
+			(depthwise ? cfg->in_c : (size_t)cfg->in_c * cfg->out_c);
+	size_t sz_bias = (size_t)out_ch * 4U;
+
+	uint32_t oh0 = cfg->out_h / 2U;
+	uint32_t oh1 = cfg->out_h - oh0;
+
+	int32_t end_row0 = (int32_t)((oh0 - 1U) * cfg->stride_h) -
+			   (int32_t)cfg->pad_top + (int32_t)cfg->kh - 1;
+	if (end_row0 >= (int32_t)cfg->in_h)
+		end_row0 = (int32_t)cfg->in_h - 1;
+	uint32_t in_h0 = (end_row0 >= 0) ? (uint32_t)(end_row0 + 1) : 1U;
+
+	int32_t start_row1 = (int32_t)(oh0 * cfg->stride_h) - (int32_t)cfg->pad_top;
+	uint32_t in_off1 = 0U;
+	uint32_t pad_top1 = 0U;
+	if (start_row1 < 0) {
+		pad_top1 = (uint32_t)(-start_row1);
+		start_row1 = 0;
+	} else {
+		in_off1 = (uint32_t)start_row1;
+	}
+	int32_t end_row1 = (int32_t)((cfg->out_h - 1U) * cfg->stride_h) -
+			   (int32_t)cfg->pad_top + (int32_t)cfg->kh - 1;
+	if (end_row1 >= (int32_t)cfg->in_h)
+		end_row1 = (int32_t)cfg->in_h - 1;
+	uint32_t in_h1 = (end_row1 >= start_row1) ? (uint32_t)(end_row1 - start_row1 + 1) : 1U;
+	if (in_off1 + in_h1 > cfg->in_h)
+		in_h1 = (in_off1 < cfg->in_h) ? (cfg->in_h - in_off1) : 1U;
+
+	struct apu_conv2d_i8_args cfg0 = *cfg;
+	cfg0.in_h = in_h0;
+	cfg0.out_h = oh0;
+	cfg0.has_bias = bias ? 1U : 0U;
+
+	struct apu_conv2d_i8_args cfg1 = *cfg;
+	cfg1.in_h = in_h1;
+	cfg1.out_h = oh1;
+	cfg1.pad_top = pad_top1;
+	cfg1.has_bias = bias ? 1U : 0U;
+
+	struct dual_conv_slice sl[2];
+	int ret = submit_conv_slice(ctx, 0, inp, (size_t)in_h0 * in_row,
+				    flt, sz_flt, bias, sz_bias,
+				    out, (size_t)oh0 * out_row, &cfg0, depthwise, &sl[0]);
+	if (ret == 0)
+		ret = submit_conv_slice(ctx, 1, inp + (size_t)in_off1 * in_row,
+					(size_t)in_h1 * in_row, flt, sz_flt, bias, sz_bias,
+					out + (size_t)oh0 * out_row,
+					(size_t)oh1 * out_row, &cfg1, depthwise, &sl[1]);
+
+	int wret = 0;
+	for (int i = 0; i < 2; i++) {
+		if (sl[i].job) {
+			struct apu_gemm_i8_reply rep = {0};
+			uint16_t out_sz = sizeof(rep);
+			uint16_t fw_res = 0;
+			int r = mtk_apu_wait(sl[i].job, &rep, &out_sz, &fw_res, 20000);
+			if (r == 0 && fw_res == 0) {
+				memcpy(sl[i].dst_ptr, sl[i].bo_out->map, sl[i].out_bytes);
+				if (i == 0 && cycles0_out)
+					*cycles0_out = rep.cycles;
+				if (i == 1 && cycles1_out)
+					*cycles1_out = rep.cycles;
+			} else if (wret == 0) {
+				wret = (r < 0) ? r : -EIO;
+			}
+		}
+		free_conv_slice(ctx, &sl[i]);
+	}
+	return ret ? ret : wret;
+}
+
+int mtk_apu_gemm_i8_dual(mtk_apu_ctx_t *ctx,
+			 const int8_t *a, const int8_t *b, const int32_t *bias,
+			 void *c, uint32_t m, uint32_t n, uint32_t k,
+			 int32_t zp_a, int32_t zp_b, int32_t zp_out,
+			 int32_t mult, int32_t shift, uint32_t flags,
+			 uint32_t *cycles0_out, uint32_t *cycles1_out)
+{
+	if (!ctx || !a || !b || !c)
+		return -EINVAL;
+	if (m < 2U) {
+		if (cycles1_out)
+			*cycles1_out = 0;
+		return mtk_apu_gemm_i8(ctx, 0, a, b, bias, c, m, n, k,
+				       zp_a, zp_b, zp_out, mult, shift, flags, cycles0_out);
+	}
+
+	uint32_t m_slice[2] = { m / 2U, m - (m / 2U) };
+	uint32_t m_off[2] = { 0U, m_slice[0] };
+	size_t elem_sz = (flags & APU_GEMM_FLAG_OUT_I32) ? 4U : 1U;
+	size_t sz_b = (size_t)k * n;
+	size_t sz_bias = (size_t)n * 4U;
+
+	struct dual_conv_slice sl[2];
+	memset(sl, 0, sizeof(sl));
+	int ret = 0;
+
+	for (int i = 0; i < 2; i++) {
+		size_t sz_a = (size_t)m_slice[i] * k;
+		size_t sz_c = (size_t)m_slice[i] * n * elem_sz;
+		sl[i].bo_in = mtk_apu_bo_alloc(ctx, sz_a);
+		sl[i].bo_flt = mtk_apu_bo_alloc(ctx, sz_b);
+		sl[i].bo_out = mtk_apu_bo_alloc(ctx, sz_c);
+		sl[i].bo_bias = bias ? mtk_apu_bo_alloc(ctx, sz_bias) : NULL;
+		if (!sl[i].bo_in || !sl[i].bo_flt || !sl[i].bo_out ||
+		    (bias && !sl[i].bo_bias)) {
+			ret = -ENOMEM;
+			break;
+		}
+		memcpy(sl[i].bo_in->map, a + (size_t)m_off[i] * k, sz_a);
+		memcpy(sl[i].bo_flt->map, b, sz_b);
+		if (bias)
+			memcpy(sl[i].bo_bias->map, bias, sz_bias);
+		sl[i].out_bytes = sz_c;
+		sl[i].dst_ptr = (uint8_t *)c + (size_t)m_off[i] * n * elem_sz;
+
+		struct apu_gemm_i8_args args = {
+			.m = m_slice[i], .n = n, .k = k,
+			.zp_a = zp_a, .zp_b = zp_b, .zp_out = zp_out,
+			.mult = mult, .shift = shift,
+			.flags = flags, .has_bias = bias ? 1U : 0U,
+		};
+		mtk_apu_bo_t *bos[4] = {
+			sl[i].bo_in, sl[i].bo_flt, sl[i].bo_out, sl[i].bo_bias
+		};
+		sl[i].job = mtk_apu_submit(ctx, (uint32_t)i, APU_CMD_GEMM_I8,
+					   bos, bias ? 4U : 3U, &args, sizeof(args),
+					   (uint16_t)sizeof(struct apu_gemm_i8_reply));
+		if (!sl[i].job) {
+			ret = -errno;
+			break;
+		}
+	}
+
+	int wret = 0;
+	for (int i = 0; i < 2; i++) {
+		if (sl[i].job) {
+			struct apu_gemm_i8_reply rep = {0};
+			uint16_t out_sz = sizeof(rep);
+			uint16_t fw_res = 0;
+			int r = mtk_apu_wait(sl[i].job, &rep, &out_sz, &fw_res, 15000);
+			if (r == 0 && fw_res == 0) {
+				memcpy(sl[i].dst_ptr, sl[i].bo_out->map, sl[i].out_bytes);
+				if (i == 0 && cycles0_out)
+					*cycles0_out = rep.cycles;
+				if (i == 1 && cycles1_out)
+					*cycles1_out = rep.cycles;
+			} else if (wret == 0) {
+				wret = (r < 0) ? r : -EIO;
+			}
+		}
+		free_conv_slice(ctx, &sl[i]);
+	}
+	return ret ? ret : wret;
 }

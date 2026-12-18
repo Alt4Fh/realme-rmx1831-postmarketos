@@ -109,6 +109,9 @@ struct apu_vec_op_f32_args {
 #define APU_GRAPH_OP_MAXPOOL_I8			6U
 #define APU_GRAPH_OP_ADD_I8			7U
 #define APU_GRAPH_OP_LUT_I8			8U
+#define APU_GRAPH_OP_MUL_I8			9U
+#define APU_GRAPH_OP_SOFTMAX_I8			10U
+#define APU_GRAPH_OP_CONCAT_I8			11U
 
 #define APU_LUT_FLAG_U8_INDEX			(1U << 0)
 
@@ -154,6 +157,29 @@ struct apu_lut_i8_args {
 	uint32_t flags;
 } __attribute__((packed));
 
+struct apu_mul_i8_args {
+	uint32_t count;
+	uint32_t b_count;	/* 1=scalar, count=elementwise, or channel-last broadcast */
+	int32_t zp_a;
+	int32_t zp_b;
+	int32_t zp_out;
+	int32_t mult;
+	int32_t shift;
+	uint32_t flags;
+} __attribute__((packed));
+
+struct apu_softmax_i8_args {
+	uint32_t outer;
+	uint32_t dim;
+	int32_t zp_out;
+} __attribute__((packed));
+
+struct apu_concat_i8_args {
+	uint32_t outer;
+	uint32_t a_bytes;
+	uint32_t b_bytes;
+} __attribute__((packed));
+
 #define APU_GRAPH_FLAG_TCM_PINGPONG		(1U << 0)
 
 struct apu_graph_args {
@@ -181,6 +207,9 @@ struct apu_graph_step {
 		struct apu_shift_concat_i8_args shift_concat;
 		struct apu_add_i8_args add;
 		struct apu_lut_i8_args lut;
+		struct apu_mul_i8_args mul;
+		struct apu_softmax_i8_args softmax;
+		struct apu_concat_i8_args concat;
 	} u;
 } __attribute__((packed));
 

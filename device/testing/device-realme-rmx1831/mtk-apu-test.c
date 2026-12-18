@@ -358,6 +358,170 @@ static void *parallel_worker(void *p)
 	return NULL;
 }
 
+static int test_new_ops_and_dual(mtk_apu_ctx_t *ctx)
+{
+	printf("=== Testing MUL_I8 / SOFTMAX_I8 / CONCAT_I8 & Dual-Core Frame Split ===\n");
+
+	/* 1. Graph ops: CONCAT_I8 + MUL_I8 (broadcast) + SOFTMAX_I8 on Core 0 */
+	const uint32_t hw = 16;
+	const uint32_t c1 = 8, c2 = 8, c_tot = c1 + c2;
+	mtk_apu_bo_t *bo_a = mtk_apu_bo_alloc(ctx, hw * c1);
+	mtk_apu_bo_t *bo_b = mtk_apu_bo_alloc(ctx, hw * c2);
+	mtk_apu_bo_t *bo_cat = mtk_apu_bo_alloc(ctx, hw * c_tot);
+	mtk_apu_bo_t *bo_sc = mtk_apu_bo_alloc(ctx, c_tot + 256 * 4);
+	mtk_apu_bo_t *bo_out = mtk_apu_bo_alloc(ctx, hw * c_tot);
+	mtk_apu_bo_t *bo_steps = mtk_apu_bo_alloc(ctx, 3 * sizeof(struct apu_graph_step));
+	if (!bo_a || !bo_b || !bo_cat || !bo_sc || !bo_out || !bo_steps)
+		return -1;
+
+	int8_t *pa = bo_a->map, *pb = bo_b->map, *psc = bo_sc->map;
+	for (uint32_t i = 0; i < hw * c1; i++)
+		pa[i] = (int8_t)(((int)(i * 7) % 61) - 30);
+	for (uint32_t i = 0; i < hw * c2; i++)
+		pb[i] = (int8_t)(((int)(i * 11) % 61) - 30);
+	for (uint32_t i = 0; i < c_tot; i++)
+		psc[i] = (int8_t)(8 + (int)(i % 9));
+	uint32_t *exp_lut = (uint32_t *)((uint8_t *)bo_sc->map + c_tot);
+	for (int d = 0; d < 256; d++)
+		exp_lut[d] = (uint32_t)llround(65536.0 * exp(-(double)d * 0.1));
+
+	struct apu_graph_step gsteps[3];
+	memset(gsteps, 0, sizeof(gsteps));
+	gsteps[0].op = APU_GRAPH_OP_CONCAT_I8;
+	gsteps[0].a_bo = 1;
+	gsteps[0].b_bo = 2;
+	gsteps[0].c_bo = 3;
+	gsteps[0].bias_bo = APU_GRAPH_BO_NONE;
+	gsteps[0].qparams_bo = APU_GRAPH_BO_NONE;
+	gsteps[0].u.concat.outer = hw;
+	gsteps[0].u.concat.a_bytes = c1;
+	gsteps[0].u.concat.b_bytes = c2;
+
+	gsteps[1].op = APU_GRAPH_OP_MUL_I8;
+	gsteps[1].a_bo = 3;
+	gsteps[1].b_bo = 4;
+	gsteps[1].c_bo = 3;
+	gsteps[1].bias_bo = APU_GRAPH_BO_NONE;
+	gsteps[1].qparams_bo = APU_GRAPH_BO_NONE;
+	gsteps[1].u.mul.count = hw * c_tot;
+	gsteps[1].u.mul.b_count = c_tot;
+	gsteps[1].u.mul.zp_a = 0;
+	gsteps[1].u.mul.zp_b = 0;
+	gsteps[1].u.mul.zp_out = 0;
+	gsteps[1].u.mul.mult = 0x40000000;
+	gsteps[1].u.mul.shift = 4;
+
+	gsteps[2].op = APU_GRAPH_OP_SOFTMAX_I8;
+	gsteps[2].a_bo = 3;
+	gsteps[2].b_bo = 4;
+	gsteps[2].b_off = c_tot;
+	gsteps[2].c_bo = 5;
+	gsteps[2].bias_bo = APU_GRAPH_BO_NONE;
+	gsteps[2].qparams_bo = APU_GRAPH_BO_NONE;
+	gsteps[2].u.softmax.outer = hw;
+	gsteps[2].u.softmax.dim = c_tot;
+	gsteps[2].u.softmax.zp_out = -128;
+
+	memcpy(bo_steps->map, gsteps, sizeof(gsteps));
+	mtk_apu_bo_t *dbos[5] = { bo_a, bo_b, bo_cat, bo_sc, bo_out };
+	uint32_t cyc = 0;
+	if (mtk_apu_exec_graph(ctx, 0, bo_steps, 3, dbos, 5, 0, &cyc, 10000) < 0) {
+		fprintf(stderr, "FAIL: CONCAT+MUL+SOFTMAX graph failed\n");
+		return -1;
+	}
+
+	const int8_t *got = bo_out->map;
+	for (uint32_t r = 0; r < hw; r++) {
+		int8_t row_mul[16];
+		double row_exp[16], sum_e = 0.0;
+		int max_v = -128;
+		for (uint32_t j = 0; j < c_tot; j++) {
+			int32_t av = (j < c1) ? pa[r * c1 + j] : pb[r * c2 + (j - c1)];
+			int32_t prod = av * (int32_t)psc[j];
+			row_mul[j] = ref_requant(prod, 0x40000000, 4, 0, 0);
+			if (row_mul[j] > max_v)
+				max_v = row_mul[j];
+		}
+		for (uint32_t j = 0; j < c_tot; j++) {
+			row_exp[j] = exp(-(double)(max_v - row_mul[j]) * 0.1);
+			sum_e += row_exp[j];
+		}
+		for (uint32_t j = 0; j < c_tot; j++) {
+			int32_t ref_q = (int32_t)llround((row_exp[j] / sum_e) * 256.0) - 128;
+			if (ref_q < -128) ref_q = -128;
+			if (ref_q > 127) ref_q = 127;
+			int diff = abs((int)got[r * c_tot + j] - ref_q);
+			if (diff > 1) {
+				fprintf(stderr, "FAIL: CONCAT+MUL+SOFTMAX mismatch at (%u,%u): %d vs %d\n",
+					r, j, got[r * c_tot + j], ref_q);
+				return -1;
+			}
+		}
+	}
+	printf("  [PASS] Core 0 EXEC_GRAPH(CONCAT_I8+MUL_I8_bcast+SOFTMAX_I8) (%u cycles)\n", cyc);
+	mtk_apu_bo_free(ctx, bo_a); mtk_apu_bo_free(ctx, bo_b);
+	mtk_apu_bo_free(ctx, bo_cat); mtk_apu_bo_free(ctx, bo_sc);
+	mtk_apu_bo_free(ctx, bo_out); mtk_apu_bo_free(ctx, bo_steps);
+
+	/* 2. Single-frame dual-core Conv2D spatial split (32x32x16 -> 32x32x32) */
+	struct apu_conv2d_i8_args dcfg = {
+		.in_h = 32, .in_w = 32, .in_c = 16,
+		.out_h = 32, .out_w = 32, .out_c = 32,
+		.kh = 3, .kw = 3, .stride_h = 1, .stride_w = 1,
+		.pad_top = 1, .pad_left = 1,
+		.zp_in = -3, .zp_filt = 0, .zp_out = -12,
+		.mult = 0x44000000, .shift = 7,
+		.flags = APU_GEMM_FLAG_RELU, .has_bias = 1,
+	};
+	int8_t *din = malloc(32 * 32 * 16);
+	int8_t *dflt = malloc(32 * 3 * 3 * 16);
+	int32_t *dbias = malloc(32 * 4);
+	int8_t *dout_1c = malloc(32 * 32 * 32);
+	int8_t *dout_2c = malloc(32 * 32 * 32);
+	for (size_t i = 0; i < 32 * 32 * 16; i++) din[i] = (int8_t)((i * 5) % 43 - 21);
+	for (size_t i = 0; i < 32 * 3 * 3 * 16; i++) dflt[i] = (int8_t)((i * 3) % 17 - 8);
+	for (size_t i = 0; i < 32; i++) dbias[i] = (int32_t)(i * 19 - 100);
+
+	uint32_t cyc0 = 0, cyc1 = 0;
+	double t0 = now_ms();
+	if (mtk_apu_conv2d_i8(ctx, 0, din, dflt, dbias, dout_1c, &dcfg, 0, &cyc) < 0)
+		return -1;
+	double ms_1c = now_ms() - t0;
+	t0 = now_ms();
+	if (mtk_apu_conv2d_i8_dual(ctx, din, dflt, dbias, dout_2c, &dcfg, 0, &cyc0, &cyc1) < 0)
+		return -1;
+	double ms_2c = now_ms() - t0;
+	if (memcmp(dout_1c, dout_2c, 32 * 32 * 32) != 0) {
+		fprintf(stderr, "FAIL: conv2d_i8_dual mismatch vs 1C\n");
+		return -1;
+	}
+	printf("  [PASS] Single-frame CONV2D_I8 dual-core bit-exact | 1C=%.2f ms (%u cyc) | 2C=%.2f ms (%u/%u cyc, %.2fx)\n",
+	       ms_1c, cyc, ms_2c, cyc0, cyc1, ms_1c / ms_2c);
+
+	/* 3. Single-frame dual-core GEMM_I8 row split (64x64x64) */
+	int8_t *ga = malloc(64 * 64), *gb = malloc(64 * 64);
+	int32_t *gbias = malloc(64 * 4);
+	int8_t *gc1 = malloc(64 * 64), *gc2 = malloc(64 * 64);
+	for (size_t i = 0; i < 64 * 64; i++) {
+		ga[i] = (int8_t)((i * 7) % 31 - 15);
+		gb[i] = (int8_t)((i * 11) % 29 - 14);
+	}
+	for (size_t i = 0; i < 64; i++) gbias[i] = (int32_t)(i * 13 - 200);
+	if (mtk_apu_gemm_i8(ctx, 0, ga, gb, gbias, gc1, 64, 64, 64,
+			    0, 0, -5, 0x48000000, 6, APU_GEMM_FLAG_RELU, &cyc) < 0 ||
+	    mtk_apu_gemm_i8_dual(ctx, ga, gb, gbias, gc2, 64, 64, 64,
+				 0, 0, -5, 0x48000000, 6, APU_GEMM_FLAG_RELU, &cyc0, &cyc1) < 0 ||
+	    memcmp(gc1, gc2, 64 * 64) != 0) {
+		fprintf(stderr, "FAIL: gemm_i8_dual mismatch\n");
+		return -1;
+	}
+	printf("  [PASS] Single-frame GEMM_I8 dual-core 64x64x64 bit-exact (%u / %u cyc)\n", cyc0, cyc1);
+
+	free(din); free(dflt); free(dbias); free(dout_1c); free(dout_2c);
+	free(ga); free(gb); free(gbias); free(gc1); free(gc2);
+	return 0;
+}
+
 int main(void)
 {
 	mtk_apu_ctx_t *ctx = mtk_apu_open();
@@ -371,6 +535,10 @@ int main(void)
 			mtk_apu_close(ctx);
 			return 1;
 		}
+	}
+	if (test_new_ops_and_dual(ctx) < 0) {
+		mtk_apu_close(ctx);
+		return 1;
 	}
 
 	printf("=== Testing Concurrent Dual-Core Execution ===\n");

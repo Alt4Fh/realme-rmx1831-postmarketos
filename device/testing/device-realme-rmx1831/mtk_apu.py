@@ -33,6 +33,9 @@ APU_GRAPH_OP_SHIFT_CONCAT_I8 = 5
 APU_GRAPH_OP_MAXPOOL_I8 = 6
 APU_GRAPH_OP_ADD_I8 = 7
 APU_GRAPH_OP_LUT_I8 = 8
+APU_GRAPH_OP_MUL_I8 = 9
+APU_GRAPH_OP_SOFTMAX_I8 = 10
+APU_GRAPH_OP_CONCAT_I8 = 11
 APU_LUT_FLAG_U8_INDEX = 1 << 0
 
 
@@ -143,6 +146,38 @@ class ApuLutI8Args(ctypes.Structure):
     ]
 
 
+class ApuMulI8Args(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("count", ctypes.c_uint32),
+        ("b_count", ctypes.c_uint32),
+        ("zp_a", ctypes.c_int32),
+        ("zp_b", ctypes.c_int32),
+        ("zp_out", ctypes.c_int32),
+        ("mult", ctypes.c_int32),
+        ("shift", ctypes.c_int32),
+        ("flags", ctypes.c_uint32),
+    ]
+
+
+class ApuSoftmaxI8Args(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("outer", ctypes.c_uint32),
+        ("dim", ctypes.c_uint32),
+        ("zp_out", ctypes.c_int32),
+    ]
+
+
+class ApuConcatI8Args(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("outer", ctypes.c_uint32),
+        ("a_bytes", ctypes.c_uint32),
+        ("b_bytes", ctypes.c_uint32),
+    ]
+
+
 class ApuGraphStepUnion(ctypes.Union):
     _pack_ = 1
     _fields_ = [
@@ -152,6 +187,9 @@ class ApuGraphStepUnion(ctypes.Union):
         ("shift_concat", ApuShiftConcatI8Args),
         ("add", ApuAddI8Args),
         ("lut", ApuLutI8Args),
+        ("mul", ApuMulI8Args),
+        ("softmax", ApuSoftmaxI8Args),
+        ("concat", ApuConcatI8Args),
     ]
 
 
@@ -250,6 +288,37 @@ _lib.mtk_apu_exec_graph.argtypes = [
     ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_int,
 ]
 _lib.mtk_apu_exec_graph.restype = ctypes.c_int
+
+_lib.mtk_apu_exec_graph_submit.argtypes = [
+    ctypes.c_void_p, ctypes.c_uint32,
+    ctypes.c_void_p, ctypes.c_uint32,
+    ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint32,
+    ctypes.c_uint32,
+]
+_lib.mtk_apu_exec_graph_submit.restype = ctypes.c_void_p
+
+_lib.mtk_apu_exec_graph_wait.argtypes = [
+    ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_int,
+]
+_lib.mtk_apu_exec_graph_wait.restype = ctypes.c_int
+
+_lib.mtk_apu_conv2d_i8_dual.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+    ctypes.POINTER(ApuConv2dI8Args), ctypes.c_int,
+    ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
+]
+_lib.mtk_apu_conv2d_i8_dual.restype = ctypes.c_int
+
+_lib.mtk_apu_gemm_i8_dual.argtypes = [
+    ctypes.c_void_p,
+    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+    ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+    ctypes.c_int32, ctypes.c_int32, ctypes.c_int32,
+    ctypes.c_int32, ctypes.c_int32, ctypes.c_uint32,
+    ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
+]
+_lib.mtk_apu_gemm_i8_dual.restype = ctypes.c_int
 
 
 def _as_c_array(data, typecode):
@@ -482,6 +551,71 @@ class MTKAPU:
         if rc < 0:
             raise OSError(-rc, f"mtk_apu_exec_graph failed on core {core}")
         return cyc.value
+
+    def exec_graph_submit(self, bo_steps, num_steps, data_bos, flags=0, core=0):
+        """Asynchronously submit a precompiled EXEC_GRAPH job and return an opaque job handle."""
+        arr_t = ctypes.c_void_p * len(data_bos)
+        bo_arr = arr_t(*(bo._bo for bo in data_bos))
+        job = _lib.mtk_apu_exec_graph_submit(
+            self._ctx, core, bo_steps._bo, num_steps, bo_arr, len(data_bos), flags,
+        )
+        if not job:
+            raise OSError(ctypes.get_errno(), f"mtk_apu_exec_graph_submit failed on core {core}")
+        return job
+
+    @staticmethod
+    def exec_graph_wait(job, timeout_ms=20000):
+        """Wait for a submitted EXEC_GRAPH job and return its VP6 cycle count."""
+        cyc = ctypes.c_uint32(0)
+        rc = _lib.mtk_apu_exec_graph_wait(job, ctypes.byref(cyc), timeout_ms)
+        if rc < 0:
+            raise OSError(-rc, "mtk_apu_exec_graph_wait failed")
+        return cyc.value
+
+    def conv2d_i8_dual(self, inp, flt, cfg, bias=None, depthwise=False):
+        """Split a single Conv2D/DWConv2D frame across both VP6 cores asynchronously."""
+        if not isinstance(cfg, ApuConv2dI8Args):
+            cfg = ApuConv2dI8Args(**cfg)
+        use_np = _np is not None and isinstance(inp, _np.ndarray)
+        in_buf, in_ptr = _as_c_array(inp, "b")
+        flt_buf, flt_ptr = _as_c_array(flt, "b")
+        bias_buf, bias_ptr = _as_c_array(bias, "i") if bias is not None else (None, None)
+        out_ch = cfg.in_c if depthwise else cfg.out_c
+        out_buf, out_ptr = _alloc_out("b", cfg.out_h * cfg.out_w * out_ch, use_np)
+        if use_np:
+            out_buf = out_buf.reshape((cfg.out_h, cfg.out_w, out_ch))
+        c0 = ctypes.c_uint32(0)
+        c1 = ctypes.c_uint32(0)
+        rc = _lib.mtk_apu_conv2d_i8_dual(
+            self._ctx, in_ptr, flt_ptr, bias_ptr, out_ptr,
+            ctypes.byref(cfg), 1 if depthwise else 0,
+            ctypes.byref(c0), ctypes.byref(c1),
+        )
+        if rc < 0:
+            raise OSError(-rc, "mtk_apu_conv2d_i8_dual failed")
+        return out_buf, (c0.value, c1.value)
+
+    def gemm_i8_dual(self, a, b, m, n, k, bias=None, zp_a=0, zp_b=0, zp_out=0,
+                     mult=0x40000000, shift=0, flags=0):
+        """Split a single INT8 GEMM across both VP6 cores asynchronously."""
+        use_np = _np is not None and isinstance(a, _np.ndarray)
+        a_buf, a_ptr = _as_c_array(a, "b")
+        b_buf, b_ptr = _as_c_array(b, "b")
+        bias_buf, bias_ptr = _as_c_array(bias, "i") if bias is not None else (None, None)
+        out_tc = "i" if (flags & APU_GEMM_FLAG_OUT_I32) else "b"
+        c_buf, c_ptr = _alloc_out(out_tc, m * n, use_np)
+        if use_np:
+            c_buf = c_buf.reshape((m, n))
+        c0 = ctypes.c_uint32(0)
+        c1 = ctypes.c_uint32(0)
+        rc = _lib.mtk_apu_gemm_i8_dual(
+            self._ctx, a_ptr, b_ptr, bias_ptr, c_ptr, m, n, k,
+            zp_a, zp_b, zp_out, mult, shift, flags,
+            ctypes.byref(c0), ctypes.byref(c1),
+        )
+        if rc < 0:
+            raise OSError(-rc, "mtk_apu_gemm_i8_dual failed")
+        return c_buf, (c0.value, c1.value)
 
     @staticmethod
     def run_dual_core(tasks):

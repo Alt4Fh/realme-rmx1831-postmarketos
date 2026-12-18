@@ -1,7 +1,7 @@
 # Maintainer: Altaf <altaf@postmarketos.org>
 pkgname=firmware-realme-rmx1831
 pkgver=1
-pkgrel=8
+pkgrel=9
 pkgdesc="Firmware for Realme U1 (RMX1831)"
 url="https://postmarketos.org"
 arch="aarch64"
@@ -32,5 +32,5 @@ package() {
 }
 
 sha512sums="
-d0653217f8edd891b83fdab7086db2cb9aed13a65922d853b8f8eadde528b40b8a829cd0bb1fbd12437cd8fba75092850a37e581c44b9f87a46ee7b62f4c68f3  firmware-realme-rmx1831-1.tar.gz
+70079b948464d38fb8f7bec2d29d20ff51f0969c19418493eea24ae4d80a1dd128d205fe03ea9f8202f9879f6344ae9c3c499b9e2b0080bad4490880143f0c3a  firmware-realme-rmx1831-1.tar.gz
 "

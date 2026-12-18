@@ -10,6 +10,7 @@ extern "C" {
 #endif
 
 typedef struct mtk_apu_ctx mtk_apu_ctx_t;
+typedef struct mtk_apu_job mtk_apu_job_t;
 
 typedef struct mtk_apu_bo {
 	uint32_t handle;
@@ -35,6 +36,14 @@ int mtk_apu_exec(mtk_apu_ctx_t *ctx, uint32_t core, uint32_t cmd,
 		 mtk_apu_bo_t **bos, uint32_t bo_count,
 		 const void *in_data, uint16_t in_size,
 		 void *out_data, uint16_t *out_size,
+		 uint16_t *fw_result, int timeout_ms);
+
+mtk_apu_job_t *mtk_apu_submit(mtk_apu_ctx_t *ctx, uint32_t core, uint32_t cmd,
+			      mtk_apu_bo_t **bos, uint32_t bo_count,
+			      const void *in_data, uint16_t in_size,
+			      uint16_t max_out);
+
+int mtk_apu_wait(mtk_apu_job_t *job, void *out_data, uint16_t *out_size,
 		 uint16_t *fw_result, int timeout_ms);
 
 int mtk_apu_get_info(mtk_apu_ctx_t *ctx, uint32_t core, struct apu_info_reply *info);
@@ -80,6 +89,25 @@ int mtk_apu_exec_graph(mtk_apu_ctx_t *ctx, uint32_t core,
 		       mtk_apu_bo_t *bo_steps, uint32_t num_steps,
 		       mtk_apu_bo_t **data_bos, uint32_t data_bo_count,
 		       uint32_t flags, uint32_t *cycles_out, int timeout_ms);
+
+mtk_apu_job_t *mtk_apu_exec_graph_submit(mtk_apu_ctx_t *ctx, uint32_t core,
+					 mtk_apu_bo_t *bo_steps, uint32_t num_steps,
+					 mtk_apu_bo_t **data_bos, uint32_t data_bo_count,
+					 uint32_t flags);
+
+int mtk_apu_exec_graph_wait(mtk_apu_job_t *job, uint32_t *cycles_out, int timeout_ms);
+
+int mtk_apu_conv2d_i8_dual(mtk_apu_ctx_t *ctx,
+			   const int8_t *inp, const int8_t *flt, const int32_t *bias,
+			   int8_t *out, const struct apu_conv2d_i8_args *cfg,
+			   int depthwise, uint32_t *cycles0_out, uint32_t *cycles1_out);
+
+int mtk_apu_gemm_i8_dual(mtk_apu_ctx_t *ctx,
+			 const int8_t *a, const int8_t *b, const int32_t *bias,
+			 void *c, uint32_t m, uint32_t n, uint32_t k,
+			 int32_t zp_a, int32_t zp_b, int32_t zp_out,
+			 int32_t mult, int32_t shift, uint32_t flags,
+			 uint32_t *cycles0_out, uint32_t *cycles1_out);
 
 #ifdef __cplusplus
 }
