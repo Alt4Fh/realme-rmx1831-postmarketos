@@ -1,7 +1,7 @@
 maintainer="Jack 'Kekzoz' Knightly <J__A__K@hotmail.com>"
 pkgname=linux-postmarketos-mediatek-mt6771
 pkgver=7.3_rc3
-pkgrel=73
+pkgrel=74
 pkgdesc="Upstream kernel for MT6771-based devices"
 arch="aarch64"
 url="https://git.kernel.org"
@@ -53,6 +53,9 @@ source="https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/snapsho
 	0028-arm64-dts-mediatek-mt6771-enable-apu.patch
 	0029-pmdomain-mediatek-mt8183-vpu-top-bus-prot-ign.patch
 	0030-of-reserved-mem-reclaim-mt6771-ccci.patch
+	0031-media-mtk-isp-add-seninf-camsv-mt8183.patch
+	0032-media-i2c-add-s5k3l6-driver.patch
+	0033-arm64-dts-mediatek-mt6771-rmx1831-back-camera.patch
 	config-${pkgname#linux-}.$arch
 	mtk-consys-7.3.tar.gz
 "
@@ -156,6 +159,9 @@ e3be8cdd0ec3d055cf858a5a4428750b20668e2b03c117242124f1c857028f4db67b5b412e9adfb9
 67e3529f149d1bb734ee5ce8450c0fdd4f571fb6fdf055840a449914c1c3f387064780c8cadc0ce4a8340b964e8a4034a781d5ae1846ffe96041164a1c6dfffe  0028-arm64-dts-mediatek-mt6771-enable-apu.patch
 bccc43ca5100a7641bdcc71f2d94483b38b461be453c13f81c08476548581df1bf9c9441d596dd41bc9c57633fa620f2104a36a5ce3c8fa979575c451a208cd0  0029-pmdomain-mediatek-mt8183-vpu-top-bus-prot-ign.patch
 8b9dd596f8cccc3a04a2ce3e63b2f82dc8e4753a22830ea92eaf370a7240041bec252bf9c9e74733caac2422462de549574d5f7f81018ac4775728c90d3f08e7  0030-of-reserved-mem-reclaim-mt6771-ccci.patch
-1745fe38f43988b395008a42935835cfb7bf26a41fc0e7515133eb9830b2b26e0776352c81414770baaeee604a0ffb1a9732905145168fbebcc1f4cb07c93ff6  config-postmarketos-mediatek-mt6771.aarch64
+78c02e65db0e8e99acaab21f79f6ff6cd334a887db7246fd8f0f64e12cd2db5a5ab97e3c5e0bc49286cad61fe47614e13455beec5f0d8436d0b3d444986d3d4f  0031-media-mtk-isp-add-seninf-camsv-mt8183.patch
+1c0b6df760a7cee3ebcd46392f30e5a851841e36eba27b74adc959a6ea451e3b86e9d93ebdb7bef34230546d2e2a91dbb74d79d8faed9620456ff10092a51dc0  0032-media-i2c-add-s5k3l6-driver.patch
+f4ca128b78e0196c5132b429fba26f5e486ece5b82e1a29946fb3f3c1590b6c0e4b338b6db0f1df36bd1a176f2372fd0f22b292fcc39fa820160189f1fd61e8c  0033-arm64-dts-mediatek-mt6771-rmx1831-back-camera.patch
+3fc3613925ad2c73f482d0f56cd47db63fb4bc5d4b63cd70196a57d448663e865f7cc93d37812c59428ede31945ec0bff4d717bcfa5fe7a91f3c0c47a3023ff8  config-postmarketos-mediatek-mt6771.aarch64
 76616acf799cc0dc63b998a4ca17a7b3f4665d42bfc991a305dba2cb790ba7b212b025c95a2e8d80d794a37a2245d53ed270ab9033e8dbaad5472318bf6cd3ec  mtk-consys-7.3.tar.gz
 "

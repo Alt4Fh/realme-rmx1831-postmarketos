@@ -3,7 +3,7 @@ maintainer=""
 pkgname=device-realme-rmx1831
 pkgdesc="Realme U1"
 pkgver=1
-pkgrel=33
+pkgrel=34
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -47,6 +47,7 @@ source="
 	gps-status
 	gpscfg.py
 	kernel-cmdline.conf
+	libcamera-configuration.yaml
 	mt6771_mt6358_tfa9890.conf
 	mtk-apu-ctl
 	mtk-apu-test.c
@@ -93,6 +94,8 @@ package() {
 	install -Dm755 "$srcdir"/otgpower "$pkgdir"/usr/bin/otgpower
 	install -Dm644 "$srcdir"/plasmamobilerc \
 		"$pkgdir"/etc/xdg/plasmamobilerc
+	install -Dm644 "$srcdir"/libcamera-configuration.yaml \
+		"$pkgdir"/etc/libcamera/configuration.yaml
 	install -Dm755 "$srcdir"/ogps.py "$pkgdir"/usr/lib/opengps/ogps.py
 	install -Dm755 "$srcdir"/fwload.py "$pkgdir"/usr/lib/opengps/fwload.py
 	install -Dm755 "$srcdir"/fwextract.py "$pkgdir"/usr/lib/opengps/fwextract.py
@@ -156,6 +159,7 @@ cd1a8ef34af51016c0322387d132210eac327c8d344af961ad9ec7cac56da5a8de99032f6430cc17
 bb351a36ba31e75f7f441b71ff7a77b0ab0fc704a2e167aef6357d88fd6ae5a2523cca2870abf89d4fd9027ff895b34d8a1d7d5ed2609817045c1e8cf221b336  gps-status
 a9eb24a14ece228ecaeb45f20df58c93f3f655796b5086a0cbf2be626939ba4f61d6917d43a16b727c11503a785ab66b6cba2ea1654291a16c1eaaaa42778f69  gpscfg.py
 8b9a1a3f2bbb1ba8e9edae4686e0341e4cd34dc5f389513a475927541fd04b440cf45ea904b7d2f28e0fb306a5277ff712db43405658b7c1ddfcfe80588d9b7e  kernel-cmdline.conf
+22e43adef2358b88643eaf120b19acb644a0db465ad22de46b1199c11d742c9af6034c8ceae1e44a346d5645081777ae3ce42b41c6c7b30680639ff7d9c257c2  libcamera-configuration.yaml
 d779de1f6fb8d63c999a9231477acaec646dda24e2aa0915afb1f88588015bfa71ba716790d841e877bd1384da736d585d87b8332192d3a1e617363d53f61056  mt6771_mt6358_tfa9890.conf
 b407620d09993819718f0e5b1f60ae1e880673945f5595b4981f448fc3482fa4f1358230aa6e0372f5a5da23a940f707c539ae90d87ee195e61b24a080d7e904  mtk-apu-ctl
 f78d41bac5542620ba2e0fcd6d146d307a945cc0e1fa17710b8f1b91c26113b6c1360094feb521151d58db27ab136f21d5922baa9430df700d317d9247ff0d7f  mtk-apu-test.c
