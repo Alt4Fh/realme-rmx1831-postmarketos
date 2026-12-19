@@ -302,13 +302,27 @@ class Daemon:
                     self.fe10_c0 -= step                    # raising c0 raises the residual (measured: +400 -> +401 Hz)
                     self.dop_off -= step
 
-    SWEEP = [0, 300, -300, 600, -600, 900, -900, 1200, -1200]
+    SWEEP = [0, 400, -400, 800, -800, 1200, -1200]
+    DWELL = 10
 
     def on_epoch(self, ms):
+        prev_meas = list(self.chan_meas)
+        active_svs = {m["sv"] for m in prev_meas if m["sys"] == 1 and m["state"] >= 16}
         self.update_clock(ms)
+        bin_reset = False
         if not self.clock_ok:          # crystal offset unknown: sweep Doppler bins until a lock
-            k = (self.epochs // 3) % len(self.SWEEP)
-            self.dop_off = float(self.SWEEP[k])
+            active = any(m["sys"] == 1 and m["state"] >= 24 for m in prev_meas)
+            hold = getattr(self, "sweep_hold", 0)
+            if active and hold < 15:
+                self.sweep_hold = hold + 1
+            else:
+                if hold:
+                    self.sweep_hold = 0
+                step = getattr(self, "sweep_step", 0)
+                bin_reset = (step % self.DWELL == 0)
+                k = (step // self.DWELL) % len(self.SWEEP)
+                self.dop_off = float(self.SWEEP[k])
+                self.sweep_step = step + 1
         self.solve()
         self.write_status(ms)
         T, c = self.T, self.c
@@ -335,8 +349,11 @@ class Daemon:
             self.started.add(prn)
             if self.clock_ok and not p.get("alm"):      # almanac predictions: wide windows always
                 win, flags = (0x2A, 0x2E), b"\x02\x01\x01\x00"
-            else:                      # (re)start acquisition each time the swept bin changes
-                first = first or self.epochs % 3 == 0
+            elif prn in active_svs and not bin_reset and not p.get("alm"):
+                # Keep tracking window tight once channel reaches pull-in/bit-sync
+                win, flags = (0x2A, 0x2E), b"\x02\x01\x01\x00"
+            else:                      # (re)start acquisition when the swept bin changes
+                first = first or bin_reset
                 win, flags = ((0x192, 0x200), b"\x00\x00\x01\x00") if first else ((0x18C, 0x200), b"\x02\x00\x01\x00")
             c.send(0xFE02, bytes([prn, 1, 1, 0]) + struct.pack("<HBBHh", z, hi, 0, chips, dop)
                    + struct.pack("<HH", *win) + flags)
