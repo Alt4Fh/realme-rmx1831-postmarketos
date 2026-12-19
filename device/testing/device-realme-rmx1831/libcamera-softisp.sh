@@ -1,0 +1,1 @@
+export LIBCAMERA_SOFTISP_MODE=cpu
