@@ -27,6 +27,7 @@ algorithms:
                 -0.12065, -0.56643,  1.68708 ]
   - Adjust:
   - Agc:
+      relativeLuminanceTarget: 0.24
 options:
   max_output_width: 1280
   max_output_heigth: 960
