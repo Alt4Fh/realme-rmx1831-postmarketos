@@ -1,0 +1,130 @@
+--- a/drivers/of/of_reserved_mem.c
++++ b/drivers/of/of_reserved_mem.c
+@@ -251,6 +251,42 @@
+ 	}
+ }
+ 
++static bool __init mt6771_skip_unused_mblock(const void *fdt, int node,
++					     const char *uname)
++{
++	if (!uname || fdt_node_check_compatible(fdt, 0, "mediatek,mt6771") != 0)
++		return false;
++
++	if (fdt_getprop(fdt, node, "no-map", NULL))
++		return false;
++
++	return !strncmp(uname, "mblock-12-md_smem_ncache", 24) ||
++	       !strncmp(uname, "mblock-10-ccci_tag_mem", 22);
++}
++
++static bool __init mt6771_node_is_ccci_cma(unsigned long node)
++{
++	const void *fdt = initial_boot_params;
++	const char *uname;
++
++	if (!fdt || fdt_node_check_compatible(fdt, 0, "mediatek,mt6771") != 0)
++		return false;
++	if (fdt_getprop(fdt, node, "no-map", NULL))
++		return false;
++
++	uname = fdt_get_name(fdt, node, NULL);
++	return uname && !strncmp(uname, "mblock-11-ccci", 14);
++}
++
++static bool __init rmem_node_matches_compat(unsigned long node,
++					    const char *compat)
++{
++	if (of_flat_dt_is_compatible(node, compat))
++		return true;
++	return strcmp(compat, "shared-dma-pool") == 0 &&
++	       mt6771_node_is_ccci_cma(node);
++}
++
+ /**
+  * fdt_scan_reserved_mem_late() - Scan FDT and initialize remaining reserved
+  * memory regions.
+@@ -294,6 +330,10 @@
+ 		if (!of_fdt_device_is_available(fdt, child))
+ 			continue;
+ 
++		uname = fdt_get_name(fdt, child, NULL);
++		if (mt6771_skip_unused_mblock(fdt, child, uname))
++			continue;
++
+ 		prop = of_flat_dt_get_addr_size_prop(child, "reg", &len);
+ 		if (!prop || !len)
+ 			continue;
+@@ -355,6 +395,11 @@
+ 			continue;
+ 
+ 		uname = fdt_get_name(fdt, child, NULL);
++		if (mt6771_skip_unused_mblock(fdt, child, uname)) {
++			pr_info("Reserved memory: reclaiming unused LK mblock '%s'\n",
++				uname);
++			continue;
++		}
+ 
+ 		err = __reserved_mem_reserve_reg(child, uname);
+ 		if (!err)
+@@ -548,7 +593,7 @@
+ 	     i < &__rmem_of_table_sentinel; i++) {
+ 		const struct reserved_mem_ops *ops = i->data;
+ 
+-		if (!of_flat_dt_is_compatible(node, i->compatible))
++		if (!rmem_node_matches_compat(node, i->compatible))
+ 			continue;
+ 
+ 		if (ops->node_fixup)
+@@ -576,7 +621,7 @@
+ 	     i < &__rmem_of_table_sentinel; i++) {
+ 		const struct reserved_mem_ops *ops = i->data;
+ 
+-		if (!of_flat_dt_is_compatible(node, i->compatible))
++		if (!rmem_node_matches_compat(node, i->compatible))
+ 			continue;
+ 
+ 		if (ops->node_validate)
+@@ -607,7 +652,7 @@
+ 		const struct reserved_mem_ops *ops = i->data;
+ 		const char *compat = i->compatible;
+ 
+-		if (!of_flat_dt_is_compatible(node, compat))
++		if (!rmem_node_matches_compat(node, compat))
+ 			continue;
+ 
+ 		ret = ops->node_init(node, rmem);
+@@ -665,7 +710,8 @@
+ 	} else {
+ 		phys_addr_t end = rmem->base + rmem->size - 1;
+ 		bool reusable =
+-			(of_get_flat_dt_prop(node, "reusable", NULL)) != NULL;
++			(of_get_flat_dt_prop(node, "reusable", NULL)) != NULL ||
++			mt6771_node_is_ccci_cma(node);
+ 
+ 		pr_info("%pa..%pa (%lu KiB) %s %s %s\n",
+ 			&rmem->base, &end, (unsigned long)(rmem->size / SZ_1K),
+--- a/kernel/dma/contiguous.c
++++ b/kernel/dma/contiguous.c
+@@ -483,6 +483,7 @@
+  * Support for reserved memory regions defined in device tree
+  */
+ #ifdef CONFIG_OF_RESERVED_MEM
++#include <linux/libfdt.h>
+ #include <linux/of.h>
+ #include <linux/of_fdt.h>
+ #include <linux/of_reserved_mem.h>
+@@ -504,7 +505,13 @@
+ 
+ static int __init __rmem_cma_verify_node(unsigned long node)
+ {
+-	if (!of_get_flat_dt_prop(node, "reusable", NULL) ||
++	const char *uname = initial_boot_params ?
++		fdt_get_name(initial_boot_params, node, NULL) : NULL;
++	bool mt6771_ccci = uname &&
++		of_flat_dt_is_compatible(of_get_flat_dt_root(), "mediatek,mt6771") &&
++		!strncmp(uname, "mblock-11-ccci", 14);
++
++	if ((!of_get_flat_dt_prop(node, "reusable", NULL) && !mt6771_ccci) ||
+ 	    of_get_flat_dt_prop(node, "no-map", NULL))
+ 		return -ENODEV;
+ 
