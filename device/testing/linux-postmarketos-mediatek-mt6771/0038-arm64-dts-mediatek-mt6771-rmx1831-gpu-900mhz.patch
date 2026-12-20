@@ -1,0 +1,28 @@
+--- a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
+@@ -1279,3 +1279,25 @@
+ &threshold {
+ 	temperature = <75000>;
+ };
++
++&mt6358_vgpu_reg {
++	regulator-coupled-with = <&mt6358_vsram_gpu_reg>;
++	regulator-coupled-max-spread = <100000>;
++};
++
++&mt6358_vsram_gpu_reg {
++	regulator-coupled-with = <&mt6358_vgpu_reg>;
++	regulator-coupled-max-spread = <100000>;
++};
++
++&gpu_opp_table {
++	opp-850000000 {
++		opp-hz = /bits/ 64 <850000000>;
++		opp-microvolt = <862500>;
++	};
++
++	opp-900000000 {
++		opp-hz = /bits/ 64 <900000000>;
++		opp-microvolt = <900000>;
++	};
++};

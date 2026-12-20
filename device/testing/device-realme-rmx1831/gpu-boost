@@ -1,0 +1,54 @@
+#!/bin/sh
+# Toggle Mali-G72 MP3 GPU devfreq performance profile on Realme U1 (MT6771)
+
+DEVFREQ="/sys/class/devfreq/13040000.gpu"
+
+if [ ! -d "$DEVFREQ" ]; then
+	echo "error: $DEVFREQ not found" >&2
+	exit 1
+fi
+
+avail=$(cat "$DEVFREQ/available_frequencies")
+min_avail=$(echo "$avail" | awk '{print $1}')
+max_avail=$(echo "$avail" | awk '{print $NF}')
+mid_avail=$(echo "$avail" | awk '{print $(int(NF/2)+1)}')
+
+show_status() {
+	echo "governor:         $(cat "$DEVFREQ/governor")"
+	echo "cur_freq:         $(($(cat "$DEVFREQ/cur_freq") / 1000000)) MHz"
+	echo "min_freq:         $(($(cat "$DEVFREQ/min_freq") / 1000000)) MHz"
+	echo "max_freq:         $(($(cat "$DEVFREQ/max_freq") / 1000000)) MHz"
+	if [ -r "$DEVFREQ/polling_interval" ]; then
+		echo "polling_interval: $(cat "$DEVFREQ/polling_interval") ms"
+	fi
+}
+
+case "${1:-status}" in
+	on|1|max|perf|performance)
+		echo "$max_avail" > "$DEVFREQ/max_freq"
+		echo "$max_avail" > "$DEVFREQ/min_freq"
+		echo performance > "$DEVFREQ/governor"
+		show_status
+		;;
+	med|mid|game)
+		echo simple_ondemand > "$DEVFREQ/governor"
+		echo "$max_avail" > "$DEVFREQ/max_freq"
+		echo "$mid_avail" > "$DEVFREQ/min_freq"
+		echo 10 > "$DEVFREQ/polling_interval"
+		show_status
+		;;
+	off|0|auto|default)
+		echo simple_ondemand > "$DEVFREQ/governor"
+		echo "$min_avail" > "$DEVFREQ/min_freq"
+		echo "$max_avail" > "$DEVFREQ/max_freq"
+		echo 20 > "$DEVFREQ/polling_interval"
+		show_status
+		;;
+	status|"")
+		show_status
+		;;
+	*)
+		echo "Usage: gpu-boost [on|med|off|status]" >&2
+		exit 1
+		;;
+esac

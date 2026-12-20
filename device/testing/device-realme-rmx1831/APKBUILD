@@ -3,7 +3,7 @@ maintainer=""
 pkgname=device-realme-rmx1831
 pkgdesc="Realme U1"
 pkgver=1
-pkgrel=42
+pkgrel=43
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -17,6 +17,7 @@ depends="
 	linux-firmware-mediatek
 	linux-postmarketos-mediatek-mt6771
 	megapixels
+	mesa-vulkan-panfrost
 	mkbootimg
 	postmarketos-base
 	postprocessd
@@ -51,6 +52,7 @@ source="
 	fmradio.svg
 	fwextract.py
 	fwload.py
+	gpu-boost
 	gps-status
 	gpscfg.py
 	kernel-cmdline.conf
@@ -103,6 +105,7 @@ package() {
 	install -Dm644 "$srcdir"/fmradio.svg \
 		"$pkgdir"/usr/share/icons/hicolor/scalable/apps/fmradio.svg
 	install -Dm755 "$srcdir"/otgpower "$pkgdir"/usr/bin/otgpower
+	install -Dm755 "$srcdir"/gpu-boost "$pkgdir"/usr/bin/gpu-boost
 	install -Dm644 "$srcdir"/plasmamobilerc \
 		"$pkgdir"/etc/xdg/plasmamobilerc
 	install -Dm644 "$srcdir"/libcamera-configuration.yaml \
@@ -184,6 +187,7 @@ b9806e0e9247056a4f113e661533f797150d4b6e0c20d989b1d45cb677cd79d443140971a8ec3d28
 4bb84483e60a0ba3791800953fe5860d6ded0eee86e2d863a224cb67ca4924a6c8c48fb1d920052155757fa231fa7c4dff28e7178dcd0d40ab3d007c816fad21  fmradio.svg
 515183cc80a60c425c9ce78f5d89a25df9d9cc084d5a73fbf43c3ceff14775d75060c25b8366413713e85ad77fd9abfe06b55c945d1c63435820dd17762c1ec8  fwextract.py
 cd1a8ef34af51016c0322387d132210eac327c8d344af961ad9ec7cac56da5a8de99032f6430cc1727244bb44db3b97350baa56d2718e39dc7aa5ee65242cde7  fwload.py
+f92da18d954c2126aec1c13761a1f662eac124b961a28dab3b3f71dffc10abb6cb8ab2b4ae6432394e4d10e103f1f4705dc431e5c9a1668e885526cdd66874a1  gpu-boost
 bb351a36ba31e75f7f441b71ff7a77b0ab0fc704a2e167aef6357d88fd6ae5a2523cca2870abf89d4fd9027ff895b34d8a1d7d5ed2609817045c1e8cf221b336  gps-status
 a9eb24a14ece228ecaeb45f20df58c93f3f655796b5086a0cbf2be626939ba4f61d6917d43a16b727c11503a785ab66b6cba2ea1654291a16c1eaaaa42778f69  gpscfg.py
 49629c1a566927df9fa5a3d3200fe7342640f9172d03e4b0d179292384c561dcbdb61fa81ee9e6ec677d7117beec8d248251865370cf98da4b9ec09cc8ede1cd  kernel-cmdline.conf
