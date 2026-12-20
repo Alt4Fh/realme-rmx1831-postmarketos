@@ -4,7 +4,8 @@
 # 1. Re-apply VM/scheduler sysctls after postmarketos-zram-swap overrides swappiness/min_free_kbytes
 sysctl -p /etc/sysctl.d/99-realme-rmx1831-perf.conf >/dev/null 2>&1 || true
 
-# 2. Tune eMMC/SD/ZRAM queues, MGLRU/THP, GPU devfreq, and schedutil responsiveness
+# 2. Tune eMMC/SD/ZRAM queues, noatime, MGLRU/THP, GPU devfreq, and schedutil
+mount -o remount,noatime / 2>/dev/null || true
 for blk in /sys/block/mmcblk0/queue /sys/block/mmcblk1/queue; do
 	if [ -d "$blk" ]; then
 		echo kyber > "$blk/scheduler" 2>/dev/null || true
@@ -13,6 +14,7 @@ for blk in /sys/block/mmcblk0/queue /sys/block/mmcblk1/queue; do
 	fi
 done
 [ -w /sys/block/zram0/queue/read_ahead_kb ] && echo 0 > /sys/block/zram0/queue/read_ahead_kb 2>/dev/null || true
+[ -w /sys/block/zram0/mem_limit ] && echo 1610612736 > /sys/block/zram0/mem_limit 2>/dev/null || true
 
 if [ -w /sys/kernel/mm/transparent_hugepage/enabled ]; then
 	echo madvise > /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || true
