@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+
+# Sync /lib/modules, /lib/firmware, and Realme U1 helpers to recovery (rmx1831_kmods)
+# or export a 64 MiB fastboot-flashable image when passed --image <path>.
+
+OUT_IMG=""
+if [ "${1:-}" = "--image" ]; then
+	OUT_IMG="${2:?Usage: rmx1831-sync-kmods [--image out.img]}"
+fi
+
+stage="$(mktemp -d /tmp/rmx1831-kmods.XXXXXX)"
+trap 'rm -rf "$stage"' EXIT
+
+mkdir -p "$stage/modules" "$stage/firmware" "$stage/share/rmx1831"
+cp -a /lib/modules/. "$stage/modules/"
+cp -a /lib/firmware/. "$stage/firmware/"
+if [ -d /usr/share/realme-rmx1831 ]; then
+	cp -a /usr/share/realme-rmx1831/. "$stage/share/rmx1831/"
+fi
+for f in /etc/udev/rules.d/9*-realme-rmx1831-*.rules /usr/bin/gpu-boost /usr/bin/mtk-apu-ctl; do
+	[ -e "$f" ] && cp -a "$f" "$stage/share/rmx1831/"
+done
+if [ -d /usr/share/alsa/ucm2/MediaTek/mt6771 ]; then
+	cp -a /usr/share/alsa/ucm2/MediaTek/mt6771 "$stage/share/rmx1831/ucm2-mt6771"
+fi
+
+if [ -n "$OUT_IMG" ]; then
+	truncate -s 64M "$OUT_IMG"
+	mke2fs -t ext4 -F -L rmx1831_kmods -O ^has_journal -m 0 -N 4096 -d "$stage" "$OUT_IMG"
+	e2fsck -fn "$OUT_IMG"
+	echo "Created $OUT_IMG (flash with: fastboot flash recovery $OUT_IMG)"
+	exit 0
+fi
+
+KDEV="$(blkid -L rmx1831_kmods 2>/dev/null || true)"
+[ -z "$KDEV" ] && [ -e /dev/disk/by-partlabel/recovery ] && KDEV="/dev/disk/by-partlabel/recovery"
+[ -z "$KDEV" ] && [ -e /dev/mmcblk0p2 ] && KDEV="/dev/mmcblk0p2"
+[ -n "$KDEV" ] || { echo "ERROR: recovery partition not found" >&2; exit 1; }
+
+mke2fs -t ext4 -F -L rmx1831_kmods -O ^has_journal -m 0 -N 4096 -d "$stage" "$KDEV"
+e2fsck -fn "$KDEV"
+echo "Synced kernel modules and firmware to $KDEV"

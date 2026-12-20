@@ -1,0 +1,89 @@
+#!/bin/sh
+set -eu
+
+CFG_DEV="$(blkid -L rmx1831_bootcfg 2>/dev/null || true)"
+[ -z "$CFG_DEV" ] && [ -e /dev/disk/by-partlabel/system ] && CFG_DEV="/dev/disk/by-partlabel/system"
+[ -z "$CFG_DEV" ] && [ -e /dev/mmcblk0p40 ] && CFG_DEV="/dev/mmcblk0p40"
+
+usage() {
+	cat <<'EOF'
+Usage: rmx1831-bootcfg <command>
+
+Commands:
+  show                Show current boot.cfg and detected root partitions
+  set <target>        Set primary root target (e.g. auto, LABEL=pmOS_root,
+                      LABEL=debian_root, /dev/mmcblk0p41, /dev/mmcblk1p2,
+                      img:/dev/mmcblk1p1:/distros/debian.img)
+  set-alt <target>    Set Volume-Up alternate root target
+  set-init <path>     Set explicit init path (empty "" resets to auto-detect)
+  bind-kmods <0|1>    Toggle bind-mounting recovery modules/firmware
+EOF
+}
+
+mount_cfg() {
+	[ -n "$CFG_DEV" ] || { echo "ERROR: bootcfg partition (mmcblk0p40) not found" >&2; exit 1; }
+	MNT="$(mktemp -d /tmp/bootcfg.XXXXXX)"
+	mount "$CFG_DEV" "$MNT"
+	if [ ! -f "$MNT/boot.cfg" ]; then
+		cat <<'EOF' >"$MNT/boot.cfg"
+root=auto
+alt_root=auto
+rootfsopts=rw,noatime
+init=
+bind_kmods=1
+EOF
+	fi
+}
+
+umount_cfg() {
+	sync
+	umount "$MNT"
+	rmdir "$MNT"
+}
+
+set_key() {
+	key="$1"
+	val="$2"
+	mount_cfg
+	trap 'umount_cfg 2>/dev/null || true' EXIT
+	if grep -q "^${key}=" "$MNT/boot.cfg"; then
+		awk -v k="$key" -v v="$val" 'BEGIN{FS=OFS="="} $1==k{$0=k"="v} {print}' "$MNT/boot.cfg" >"$MNT/boot.cfg.new"
+		mv "$MNT/boot.cfg.new" "$MNT/boot.cfg"
+	else
+		printf '%s=%s\n' "$key" "$val" >>"$MNT/boot.cfg"
+	fi
+	echo "Updated $key=$val in $CFG_DEV:/boot.cfg"
+}
+
+cmd="${1:-show}"
+case "$cmd" in
+	show)
+		mount_cfg
+		echo "=== $CFG_DEV (/boot.cfg) ==="
+		cat "$MNT/boot.cfg"
+		umount_cfg
+		echo ""
+		echo "=== Candidate root devices ==="
+		blkid /dev/mmcblk0p41 /dev/loop0p* /dev/mmcblk1p* 2>/dev/null || true
+		;;
+	set)
+		[ $# -ge 2 ] || { usage; exit 1; }
+		set_key "root" "$2"
+		;;
+	set-alt)
+		[ $# -ge 2 ] || { usage; exit 1; }
+		set_key "alt_root" "$2"
+		;;
+	set-init)
+		[ $# -ge 2 ] || { usage; exit 1; }
+		set_key "init" "$2"
+		;;
+	bind-kmods)
+		[ $# -ge 2 ] || { usage; exit 1; }
+		set_key "bind_kmods" "$2"
+		;;
+	*)
+		usage
+		exit 1
+		;;
+esac

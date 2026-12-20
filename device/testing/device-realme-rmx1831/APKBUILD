@@ -3,7 +3,7 @@ maintainer=""
 pkgname=device-realme-rmx1831
 pkgdesc="Realme U1"
 pkgver=1
-pkgrel=46
+pkgrel=47
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -34,6 +34,7 @@ depends="
 makedepends="devicepkg-dev libdrm-dev"
 subpackages="$pkgname-openrc"
 source="
+	10-rmx1831-multiboot.files
 	91-realme-rmx1831-audio.rules
 	92-realme-rmx1831-otg.rules
 	93-realme-rmx1831-consys.rules
@@ -55,6 +56,7 @@ source="
 	gpu-boost
 	gps-status
 	gpscfg.py
+	init_2nd-rmx1831.sh
 	kernel-cmdline.conf
 	libcamera-configuration.yaml
 	libcamera-softisp-s5k3l6.yaml
@@ -75,6 +77,9 @@ source="
 	otgpower
 	plasmamobilerc
 	pvt.py
+	rmx1831-bootcfg
+	rmx1831-sync-kmods
+	setup-distro.sh
 	stpgps.py
 	tflite_apu.py
 	wifi.cfg
@@ -85,6 +90,8 @@ build() {
 	devicepkg_build $startdir $pkgname
 	${CC:-gcc} $CFLAGS $LDFLAGS -O2 -Wall -Wextra \
 		"$srcdir"/wmt_loader.c -o "$srcdir"/wmt_loader
+	${CC:-gcc} -static -O2 -Wall -Wextra \
+		"$srcdir"/wmt_loader.c -o "$srcdir"/wmt_loader-static
 	${CC:-gcc} $CFLAGS $LDFLAGS -O2 -Wall -Wextra \
 		"$srcdir"/fmradio.c -o "$srcdir"/fmradio
 	${CC:-gcc} $CFLAGS $LDFLAGS -O2 -Wall -Wextra -fPIC -D_GNU_SOURCE \
@@ -148,6 +155,20 @@ package() {
 		"$pkgdir"/etc/sysctl.d/99-realme-rmx1831-perf.conf
 	install -Dm644 "$srcdir"/wifi.cfg \
 		"$pkgdir"/usr/share/realme-rmx1831/wifi.cfg
+	install -Dm755 "$srcdir"/init_2nd-rmx1831.sh \
+		"$pkgdir"/usr/share/realme-rmx1831/init_2nd.sh
+	install -Dm755 "$srcdir"/setup-distro.sh \
+		"$pkgdir"/usr/share/realme-rmx1831/setup-distro.sh
+	install -Dm755 "$srcdir"/wmt_loader-static \
+		"$pkgdir"/usr/share/realme-rmx1831/wmt_loader
+	install -Dm644 "$srcdir"/10-rmx1831-multiboot.files \
+		"$pkgdir"/etc/mkinitfs/files/10-rmx1831-multiboot.files
+	install -Dm755 "$srcdir"/rmx1831-bootcfg \
+		"$pkgdir"/usr/bin/rmx1831-bootcfg
+	install -Dm755 "$srcdir"/rmx1831-sync-kmods \
+		"$pkgdir"/usr/bin/rmx1831-sync-kmods
+	install -Dm755 "$srcdir"/rmx1831-bootcfg \
+		"$pkgdir"/usr/share/realme-rmx1831/rmx1831-bootcfg
 	install -Dm644 "$srcdir"/mt6771_mt6358_tfa9890.conf \
 		"$pkgdir"/usr/share/alsa/ucm2/MediaTek/mt6771/mt6771_mt6358_tfa9890/mt6771_mt6358_tfa9890.conf
 	install -Dm644 "$srcdir"/HiFi.conf \
@@ -172,6 +193,7 @@ openrc() {
 }
 
 sha512sums="
+323b671846c334c5694be02fca45f7237de97c756662c499a81e12d1e094c04c7c0e4a4bc89511459c12c485e597917a32c11f77df2593b305770ae8cac60ace  10-rmx1831-multiboot.files
 07781218d2eeae0e5fe8c39a67966a3e3f8231ab9f23122e5f9f720faf3e56df42ba0aa43827756da34e6d30fcb2dd8fa3fc2dfc3a3abe6682502bbb0b0f6888  91-realme-rmx1831-audio.rules
 9bf8ca4d724b0294759b6c15f341307eb3f454e2a876cbed7cb9ced5bc735c455d157fd76d5dee7ebbfc0166cd23b3fd48d0804ea3ccfa1eb15ccfe2f3c60cda  92-realme-rmx1831-otg.rules
 d50c9456a3532aff3cc6c757944807f310b8f30bc08375dd88bf40fc8891c5d3916a74b94ceb34dbe89d773ad1ebf12891dfa116a5fdd3542cab37587401b044  93-realme-rmx1831-consys.rules
@@ -193,6 +215,7 @@ cd1a8ef34af51016c0322387d132210eac327c8d344af961ad9ec7cac56da5a8de99032f6430cc17
 f92da18d954c2126aec1c13761a1f662eac124b961a28dab3b3f71dffc10abb6cb8ab2b4ae6432394e4d10e103f1f4705dc431e5c9a1668e885526cdd66874a1  gpu-boost
 bb351a36ba31e75f7f441b71ff7a77b0ab0fc704a2e167aef6357d88fd6ae5a2523cca2870abf89d4fd9027ff895b34d8a1d7d5ed2609817045c1e8cf221b336  gps-status
 a9eb24a14ece228ecaeb45f20df58c93f3f655796b5086a0cbf2be626939ba4f61d6917d43a16b727c11503a785ab66b6cba2ea1654291a16c1eaaaa42778f69  gpscfg.py
+99880b7efff8c24721ed3bf5c356374fb74161d7f56a2564dd6f39f81fb5ba0ae2eb95b1125c6446d28f03aca6eab0a36fd45af6916b3decf27eab2137caaaae  init_2nd-rmx1831.sh
 49629c1a566927df9fa5a3d3200fe7342640f9172d03e4b0d179292384c561dcbdb61fa81ee9e6ec677d7117beec8d248251865370cf98da4b9ec09cc8ede1cd  kernel-cmdline.conf
 22e43adef2358b88643eaf120b19acb644a0db465ad22de46b1199c11d742c9af6034c8ceae1e44a346d5645081777ae3ce42b41c6c7b30680639ff7d9c257c2  libcamera-configuration.yaml
 98b6de7086dcc084ba898223fdc42b3b235b037c0283c828b65810f4724d6668ade2235a2fc00e98c16720afa17e5a618a408ee25c0247a2a24699dc28672aa2  libcamera-softisp-s5k3l6.yaml
@@ -213,6 +236,9 @@ f2b16ff7887e91d3a5033fd23e2197dc07d4ac86ffdbf17dd7430f19bcb57911c379c2de5ceb489d
 f2f2ce72bde8c136efb050827d49b832e0624801eb27716ad958b68114b174c18599897cc500a77e9c5b5bcc47cf59a04402ca70206512d12cb9c4d3b79ea576  otgpower
 58a9aed14a96d447e00f47f8b206344fcfa918247b255510342771886b52291ce9449c72cd7ee373cc3a78a14489b71e3119fc549a2d2339e12dec84e9a81708  plasmamobilerc
 bc8d38a8a20ac335b21ee2c01fe7a8343ebe581b17be697844f0f7d7e08fb8d9c8f78bc76dea1e01e436b93a3047570c5803a4b2aedd40d8fb5e2b749c69fe07  pvt.py
+06a6f5989e8732f9520459d55367c3cf56a2aef29a351cd5c7d9bb4897f232cfa1bf5e3b0d9f9d94a599cd96fba8b4bbe0c6842a9c31a49f9ff204e3d6bcbaef  rmx1831-bootcfg
+adb28fd5044e9fa8872308734fb6513ccf02624a0c47d9175e5461454c889755ef176fda44f7745d879dca62b61017240d6070379550445475ba984f3b8b5206  rmx1831-sync-kmods
+4803b2dbdf75fe5b94b7f6b194122c5d2c060fa675e7813217a153137a6bb80324d13d0cef4602a408963d8394dfff22debb39452181f9b90798f65f8dc1bf1e  setup-distro.sh
 617df6229885ed13f7cc75740deb2b667199866a6749e3d14bba32f46c531d0b68a25de4d2919a2ba7d130089728036012c219d44a9e465a436a6712e385bbac  stpgps.py
 e5eee06b800012e0865832f3792674b7e7a37a925b9284558ff2e910d4bf119b1409cdf536166ab5abd56d04af46b86f157771acceafbf4225dbecdc39c1efee  tflite_apu.py
 8c5e6f9a3590bfaa206c5351233eedbac13b1a7876708fc4fec825b69710ee40736cf2862fb2660efa984b83919afbdca54d23766aceaa1f590a5611d5a3cd0c  wifi.cfg
