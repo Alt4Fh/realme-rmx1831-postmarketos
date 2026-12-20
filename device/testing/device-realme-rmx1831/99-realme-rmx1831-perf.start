@@ -4,22 +4,34 @@
 # 1. Re-apply VM/scheduler sysctls after postmarketos-zram-swap overrides swappiness/min_free_kbytes
 sysctl -p /etc/sysctl.d/99-realme-rmx1831-perf.conf >/dev/null 2>&1 || true
 
-# 2. Tune eMMC block queue for lower read/app-launch latency and THP/schedutil responsiveness
-if [ -d /sys/block/mmcblk0/queue ]; then
-	echo kyber > /sys/block/mmcblk0/queue/scheduler 2>/dev/null || true
-	echo 256 > /sys/block/mmcblk0/queue/read_ahead_kb 2>/dev/null || true
-	echo 0 > /sys/block/mmcblk0/queue/iostats 2>/dev/null || true
-fi
+# 2. Tune eMMC/SD/ZRAM queues, MGLRU/THP, GPU devfreq, and schedutil responsiveness
+for blk in /sys/block/mmcblk0/queue /sys/block/mmcblk1/queue; do
+	if [ -d "$blk" ]; then
+		echo kyber > "$blk/scheduler" 2>/dev/null || true
+		echo 256 > "$blk/read_ahead_kb" 2>/dev/null || true
+		echo 0 > "$blk/iostats" 2>/dev/null || true
+	fi
+done
+[ -w /sys/block/zram0/queue/read_ahead_kb ] && echo 0 > /sys/block/zram0/queue/read_ahead_kb 2>/dev/null || true
 
 if [ -w /sys/kernel/mm/transparent_hugepage/enabled ]; then
 	echo madvise > /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || true
 fi
+if [ -w /sys/kernel/mm/transparent_hugepage/defrag ]; then
+	echo defer+madvise > /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null || true
+fi
+if [ -w /sys/kernel/mm/lru_gen/min_ttl_ms ]; then
+	echo 1000 > /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null || true
+fi
+if [ -w /sys/class/devfreq/13040000.gpu/polling_interval ]; then
+	echo 20 > /sys/class/devfreq/13040000.gpu/polling_interval 2>/dev/null || true
+fi
 
 for p in /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us; do
-	[ -w "$p" ] && echo 1000 > "$p" 2>/dev/null || true
+	[ -w "$p" ] && echo 1500 > "$p" 2>/dev/null || true
 done
 for p in /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us; do
-	[ -w "$p" ] && echo 500 > "$p" 2>/dev/null || true
+	[ -w "$p" ] && echo 2000 > "$p" 2>/dev/null || true
 done
 
 # 3. Balance heavy device IRQs off CPU0 (slow A53) onto other A53 + A73 cores
@@ -36,18 +48,22 @@ set_irq_cpu "panfrost-job" 5
 set_irq_cpu "panfrost-gpu" 5
 set_irq_cpu "panfrost-mmu" 5
 set_irq_cpu "11013000.spi" 6
+set_irq_cpu "11240000.mmc" 6
 set_irq_cpu "14008000.ovl" 2
 set_irq_cpu "14009000.ovl" 2
 set_irq_cpu "1400a000.ovl" 2
+set_irq_cpu "14014000.dsi" 2
 set_irq_cpu "mtk_cmdq" 2
 set_irq_cpu "mtk btif tx dma" 1
+set_irq_cpu "xhci-hcd:usb1" 1
 set_irq_cpu "mtk btif rx dma" 3
 set_irq_cpu "BTIF_WAKEUP_IRQ" 3
 set_irq_cpu "AHB_SLAVE_HIF" 3
+set_irq_cpu "11201000.usb" 3
 set_irq_cpu "10205000.iommu" 1
 set_irq_cpu "11016000.i2c" 1
 
-# 4. Steer Plasma UI & compositor threads onto Cortex-A73 with fast schedutil frequency ramp
+# 4. Steer Plasma UI & compositor threads onto Cortex-A73 with priority + uclamp boost
 if command -v uclampset >/dev/null 2>&1; then
 	(
 		i=0
@@ -57,6 +73,7 @@ if command -v uclampset >/dev/null 2>&1; then
 					uclampset -a -p "$pid" -m 800 >/dev/null 2>&1 || true
 					case "$name" in
 						kwin_wayland|plasma-keyboard) renice -n -5 -p "$pid" >/dev/null 2>&1 || true ;;
+						plasmashell) renice -n -2 -p "$pid" >/dev/null 2>&1 || true ;;
 					esac
 				done
 			done
