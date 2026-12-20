@@ -1,0 +1,10 @@
+--- a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
+@@ -1275,3 +1275,7 @@
+ 		required-opps = <&opp2_15>;
+ 	};
+ };
++
++&threshold {
++	temperature = <75000>;
++};

@@ -1,7 +1,7 @@
 maintainer="Jack 'Kekzoz' Knightly <J__A__K@hotmail.com>"
 pkgname=linux-postmarketos-mediatek-mt6771
 pkgver=7.3_rc3
-pkgrel=78
+pkgrel=79
 pkgdesc="Upstream kernel for MT6771-based devices"
 arch="aarch64"
 url="https://git.kernel.org"
@@ -58,6 +58,7 @@ source="https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/snapsho
 	0034-arm64-dts-mediatek-mt6771-rmx1831-cpu-perf.patch
 	0035-arm64-dts-mediatek-mt6771-rmx1831-undervolt-opp.patch
 	0036-rtc-mt6397-mt6358-bootloader-reboot-mode.patch
+	0037-arm64-dts-mediatek-mt6771-rmx1831-thermal-75c.patch
 	config-${pkgname#linux-}.$arch
 	mtk-consys-7.3.tar.gz
 "
@@ -85,9 +86,10 @@ prepare() {
 build() {
 	unset LDFLAGS
 	make ARCH="$_carch" LLVM=1 \
+		KCFLAGS="-mtune=cortex-a73" \
 		KBUILD_BUILD_VERSION="$((pkgrel + 1))-${pkgname#linux-}"
 	make -C "$builddir" M="$srcdir"/mtk-consys-7.3 \
-		ARCH="$_carch" LLVM=1 modules
+		ARCH="$_carch" LLVM=1 KCFLAGS="-mtune=cortex-a73" modules
 }
 
 package() {
@@ -166,6 +168,7 @@ f4ca128b78e0196c5132b429fba26f5e486ece5b82e1a29946fb3f3c1590b6c0e4b338b6db0f1df3
 9b5ebeb7799f7f38f4d88d55313a305ca4f369d047c6b4f909d845f4837e7079003de833b78cd4572526883030b1e2b419f457c5ea878c4e7de3d63244c0ee4a  0034-arm64-dts-mediatek-mt6771-rmx1831-cpu-perf.patch
 425ffa42cfbcb58ec16fe04d1b944125cca22eb0b0e446f625440b362902a3e7541f06b19e07687b3bc4221192b46598c3ee6b972fcbb756fc42f34e64b469af  0035-arm64-dts-mediatek-mt6771-rmx1831-undervolt-opp.patch
 93c8d620aecdc47f63a71c53ac1bcd0b2809512316b0ef44f640549038c356dc7d1fcc1b8fab8ff58497171ef37fb73b74f5d929e7b5a5a76ecb96933f6bfaa8  0036-rtc-mt6397-mt6358-bootloader-reboot-mode.patch
-fcdd2e92006eaa7feed43ca94ba6f81d8b7c028c496ec8e474ade337c9dfff25d79772e8e24e461661228cce682a032a79420b9dd530fa7febb0086ea25f3d14  config-postmarketos-mediatek-mt6771.aarch64
+0eb98fa1deea90c04930545314b7bbcf38e195c72513056103b2a0ed9d0c974a1d8ddfa6cdc6a7eb161925906b17b82726c836096c5e26c1d3d584ee7ed204ae  0037-arm64-dts-mediatek-mt6771-rmx1831-thermal-75c.patch
+d6f1bd3187630083624eaa34898d90a240b483eb432e120004cca3c0d52d347965b332121e5f520efc8b11a6209a335267a7393d2980bed14657ef2fc52be72a  config-postmarketos-mediatek-mt6771.aarch64
 76616acf799cc0dc63b998a4ca17a7b3f4665d42bfc991a305dba2cb790ba7b212b025c95a2e8d80d794a37a2245d53ed270ab9033e8dbaad5472318bf6cd3ec  mtk-consys-7.3.tar.gz
 "
