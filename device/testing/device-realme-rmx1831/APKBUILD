@@ -3,7 +3,7 @@ maintainer=""
 pkgname=device-realme-rmx1831
 pkgdesc="Realme U1"
 pkgver=1
-pkgrel=38
+pkgrel=40
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -26,6 +26,7 @@ depends="
 	python3
 	reboot-mode
 	tzdata
+	util-linux-misc
 	wireless-regdb
 	xwayland
 "
@@ -35,6 +36,8 @@ source="
 	91-realme-rmx1831-audio.rules
 	92-realme-rmx1831-otg.rules
 	93-realme-rmx1831-consys.rules
+	99-realme-rmx1831-perf.conf
+	99-realme-rmx1831-perf.start
 	99-realme-rmx1831.gschema.override
 	HiFi.conf
 	apu_cmd.h
@@ -55,6 +58,7 @@ source="
 	libcamera-softisp-s5k3l6.yaml
 	libcamera-softisp.sh
 	megapixels-postprocess-rmx1831.sh
+	megapixels-realme-rmx1831.conf
 	mt6771_mt6358_tfa9890.conf
 	mtk-apu-ctl
 	mtk-apu-test.c
@@ -69,7 +73,6 @@ source="
 	otgpower
 	plasmamobilerc
 	pvt.py
-	realme,rmx1831.conf
 	stpgps.py
 	tflite_apu.py
 	wmt_loader.c
@@ -108,7 +111,7 @@ package() {
 		"$pkgdir"/etc/libcamera/ipa/softisp/s5k3l6.yaml
 	install -Dm644 "$srcdir"/libcamera-softisp.sh \
 		"$pkgdir"/etc/profile.d/libcamera-softisp.sh
-	install -Dm644 "$srcdir"/realme,rmx1831.conf \
+	install -Dm644 "$srcdir"/megapixels-realme-rmx1831.conf \
 		"$pkgdir"/etc/megapixels/config/realme,rmx1831.conf
 	install -Dm755 "$srcdir"/megapixels-postprocess-rmx1831.sh \
 		"$pkgdir"/usr/share/megapixels/postprocessor.d/rmx1831
@@ -137,6 +140,8 @@ package() {
 		"$pkgdir"/etc/udev/rules.d/92-realme-rmx1831-otg.rules
 	install -Dm644 "$srcdir"/93-realme-rmx1831-consys.rules \
 		"$pkgdir"/etc/udev/rules.d/93-realme-rmx1831-consys.rules
+	install -Dm644 "$srcdir"/99-realme-rmx1831-perf.conf \
+		"$pkgdir"/etc/sysctl.d/99-realme-rmx1831-perf.conf
 	install -Dm644 "$srcdir"/mt6771_mt6358_tfa9890.conf \
 		"$pkgdir"/usr/share/alsa/ucm2/MediaTek/mt6771/mt6771_mt6358_tfa9890/mt6771_mt6358_tfa9890.conf
 	install -Dm644 "$srcdir"/HiFi.conf \
@@ -156,18 +161,22 @@ openrc() {
 	install -Dm755 "$srcdir"/mtk-wifi.initd "$subpkgdir"/etc/init.d/mtk-wifi
 	install -Dm755 "$srcdir"/mtk-apu.initd "$subpkgdir"/etc/init.d/mtk-apu
 	install -Dm755 "$srcdir"/opengps.initd "$subpkgdir"/etc/init.d/opengps
+	install -Dm755 "$srcdir"/99-realme-rmx1831-perf.start \
+		"$subpkgdir"/etc/local.d/99-realme-rmx1831-perf.start
 }
 
 sha512sums="
 07781218d2eeae0e5fe8c39a67966a3e3f8231ab9f23122e5f9f720faf3e56df42ba0aa43827756da34e6d30fcb2dd8fa3fc2dfc3a3abe6682502bbb0b0f6888  91-realme-rmx1831-audio.rules
 9bf8ca4d724b0294759b6c15f341307eb3f454e2a876cbed7cb9ced5bc735c455d157fd76d5dee7ebbfc0166cd23b3fd48d0804ea3ccfa1eb15ccfe2f3c60cda  92-realme-rmx1831-otg.rules
 d50c9456a3532aff3cc6c757944807f310b8f30bc08375dd88bf40fc8891c5d3916a74b94ceb34dbe89d773ad1ebf12891dfa116a5fdd3542cab37587401b044  93-realme-rmx1831-consys.rules
+2815b5f1554a4b0edc314cfbef3ec474cb40518f3a01c3b41a74000b4ede8e555377841a50d584f337b6805e6e200552bb4b994bf9166be9b0a458d6701426bc  99-realme-rmx1831-perf.conf
+d413077672a3eff5e81f6fba08da544a2deb9809f79dcb949eb1021707781a014a58e5739a98446a203e7b288466011e688051e2b44bc1e9f04f80eaeba23999  99-realme-rmx1831-perf.start
 a5703ed5fa1c748631def1a5caacfbe7074deb33335beb3b96c13a3889c6e75f2e43c39217f85ddec98d95fb0230fc1ba77a0605b6faa775bae797e15ddf1edc  99-realme-rmx1831.gschema.override
 ce6a8779aff2aac6278a3e3e5cbc5e65d36c099f060781c49b57a1b927d8c60444e89c59004a8d0ef1fb9a6f9ce8bb52b2c35b02c03ef7875aa7a3117138f74d  HiFi.conf
 937c23d9e0c5ea8e4d235f97b4654d9cfd7e35574bab0c90c1e4bc0ecc33a7812378fa4aea76d25507d16ff8976984f605e0dd80c373c4407347238903f412ce  apu_cmd.h
 b399f5f0bbf0fbd8c10ba711c87032df88374faf3e29b324cd79d8e2d05c655a1c0b2a07040210f9a3535a0cdb698baea336860d4f177ee46a8d011dfb076640  apu_drm.h
 976824703a08285f55913adb8c0003e56c1dcee78d43ceb99885693d6ba7f95290304019d18564feaa993b34e38230376c270b14761af2e843fa1dd007acec89  bench_nn.py
-4c38c13429679a23e5a05eee72d73be25af0a40aa8f79a85f7df545d12bb702db050db20375fd7aa1cd012a255d247852005a869aeef3791ee5f946a14aabfaa  deviceinfo
+810de06452e69dd8a841111340cb2f84f2a6ab80e7260ffa4a35034f34472bab13f79630517eca99c61f40956efbf425d35ee10bac36dad5ff7b2fe500889379  deviceinfo
 b9806e0e9247056a4f113e661533f797150d4b6e0c20d989b1d45cb677cd79d443140971a8ec3d281d709876c6c7b7fa7a1499fb1dec1de71bfc0745cf87947d  ephem.py
 0a8b2ed0150fb82be222321522fc45a3f298eb34fe19811161df80703f218afff2baf20fe90e8b397fc7b2b79f9757ec48a77f9b27b4ede6c715caae28e8ab8d  fmradio-app
 613e9efcc165071f2f47946f577864a1a74c78fc955b341c05718c7ca7274ae346ad6fbe02c7ee93c16937d8275df595c5c1138fdb6a9fdf40cd4ea2f1464867  fmradio.c
@@ -177,11 +186,12 @@ b9806e0e9247056a4f113e661533f797150d4b6e0c20d989b1d45cb677cd79d443140971a8ec3d28
 cd1a8ef34af51016c0322387d132210eac327c8d344af961ad9ec7cac56da5a8de99032f6430cc1727244bb44db3b97350baa56d2718e39dc7aa5ee65242cde7  fwload.py
 bb351a36ba31e75f7f441b71ff7a77b0ab0fc704a2e167aef6357d88fd6ae5a2523cca2870abf89d4fd9027ff895b34d8a1d7d5ed2609817045c1e8cf221b336  gps-status
 a9eb24a14ece228ecaeb45f20df58c93f3f655796b5086a0cbf2be626939ba4f61d6917d43a16b727c11503a785ab66b6cba2ea1654291a16c1eaaaa42778f69  gpscfg.py
-8b9a1a3f2bbb1ba8e9edae4686e0341e4cd34dc5f389513a475927541fd04b440cf45ea904b7d2f28e0fb306a5277ff712db43405658b7c1ddfcfe80588d9b7e  kernel-cmdline.conf
+49629c1a566927df9fa5a3d3200fe7342640f9172d03e4b0d179292384c561dcbdb61fa81ee9e6ec677d7117beec8d248251865370cf98da4b9ec09cc8ede1cd  kernel-cmdline.conf
 22e43adef2358b88643eaf120b19acb644a0db465ad22de46b1199c11d742c9af6034c8ceae1e44a346d5645081777ae3ce42b41c6c7b30680639ff7d9c257c2  libcamera-configuration.yaml
 98b6de7086dcc084ba898223fdc42b3b235b037c0283c828b65810f4724d6668ade2235a2fc00e98c16720afa17e5a618a408ee25c0247a2a24699dc28672aa2  libcamera-softisp-s5k3l6.yaml
 f34db1c06f6a418d45991ebcc6b47cc5c5fe996aeb5fbec17f431dbc68f2a55d51a34c01e7610c452b3f3fae8da2006cd9a3649cf881335f1928c08f17f49414  libcamera-softisp.sh
 2e9bcdf87d7b1bd682a6cbf1462ef34938ea3aa1bd3c235e0f43fdcb2a2d2bebdb813d63f7a6416f69b1f3aa3ad9f82a9fbce192115e921cbc4b4fc536b7bd64  megapixels-postprocess-rmx1831.sh
+153f8bf8fc356349dd5621ded747199dbdce590db9bd9ceff495cbe018e347998e0c6eee15aad5f667e436f8ee5dbfd5f1e2e67fb8f057fb0aafe60870277f62  megapixels-realme-rmx1831.conf
 d779de1f6fb8d63c999a9231477acaec646dda24e2aa0915afb1f88588015bfa71ba716790d841e877bd1384da736d585d87b8332192d3a1e617363d53f61056  mt6771_mt6358_tfa9890.conf
 b407620d09993819718f0e5b1f60ae1e880673945f5595b4981f448fc3482fa4f1358230aa6e0372f5a5da23a940f707c539ae90d87ee195e61b24a080d7e904  mtk-apu-ctl
 f78d41bac5542620ba2e0fcd6d146d307a945cc0e1fa17710b8f1b91c26113b6c1360094feb521151d58db27ab136f21d5922baa9430df700d317d9247ff0d7f  mtk-apu-test.c
@@ -196,7 +206,6 @@ f2b16ff7887e91d3a5033fd23e2197dc07d4ac86ffdbf17dd7430f19bcb57911c379c2de5ceb489d
 f2f2ce72bde8c136efb050827d49b832e0624801eb27716ad958b68114b174c18599897cc500a77e9c5b5bcc47cf59a04402ca70206512d12cb9c4d3b79ea576  otgpower
 58a9aed14a96d447e00f47f8b206344fcfa918247b255510342771886b52291ce9449c72cd7ee373cc3a78a14489b71e3119fc549a2d2339e12dec84e9a81708  plasmamobilerc
 bc8d38a8a20ac335b21ee2c01fe7a8343ebe581b17be697844f0f7d7e08fb8d9c8f78bc76dea1e01e436b93a3047570c5803a4b2aedd40d8fb5e2b749c69fe07  pvt.py
-153f8bf8fc356349dd5621ded747199dbdce590db9bd9ceff495cbe018e347998e0c6eee15aad5f667e436f8ee5dbfd5f1e2e67fb8f057fb0aafe60870277f62  realme,rmx1831.conf
 617df6229885ed13f7cc75740deb2b667199866a6749e3d14bba32f46c531d0b68a25de4d2919a2ba7d130089728036012c219d44a9e465a436a6712e385bbac  stpgps.py
 e5eee06b800012e0865832f3792674b7e7a37a925b9284558ff2e910d4bf119b1409cdf536166ab5abd56d04af46b86f157771acceafbf4225dbecdc39c1efee  tflite_apu.py
 744b9043234a9d40c67dda81b286c5c0deb27b40f796ae5c7f3f5fb9e93ff6655c8a86fa41ea8c89539508e82f95721c4d07509a797a933276eb3023c0da31d7  wmt_loader.c

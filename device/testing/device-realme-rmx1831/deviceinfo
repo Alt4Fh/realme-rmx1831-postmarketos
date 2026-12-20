@@ -18,6 +18,7 @@ deviceinfo_screen_width="1080"
 deviceinfo_screen_height="2340"
 deviceinfo_usb_network_function="rndis.usb0"
 deviceinfo_initfs_compression="gzip"
+deviceinfo_zram_swap_algo="lz4"
 
 # Bootloader related
 deviceinfo_flash_method="fastboot"

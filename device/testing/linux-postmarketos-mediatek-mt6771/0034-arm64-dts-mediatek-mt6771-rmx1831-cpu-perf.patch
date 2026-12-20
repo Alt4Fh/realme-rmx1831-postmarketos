@@ -1,0 +1,43 @@
+--- a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
+@@ -344,24 +344,28 @@
+ };
+ 
+ &cpu0 {
++	capacity-dmips-mhz = <442>;
+ 	operating-points-v2 = <&cluster0_opp>;
+ 	proc-supply = <&mt6358_vproc12_reg>;
+ 	sram-supply = <&mt6358_vsram_proc12_reg>;
+ };
+ 
+ &cpu1 {
++	capacity-dmips-mhz = <442>;
+ 	operating-points-v2 = <&cluster0_opp>;
+ 	proc-supply = <&mt6358_vproc12_reg>;
+ 	sram-supply = <&mt6358_vsram_proc12_reg>;
+ };
+ 
+ &cpu2 {
++	capacity-dmips-mhz = <442>;
+ 	operating-points-v2 = <&cluster0_opp>;
+ 	proc-supply = <&mt6358_vproc12_reg>;
+ 	sram-supply = <&mt6358_vsram_proc12_reg>;
+ };
+ 
+ &cpu3 {
++	capacity-dmips-mhz = <442>;
+ 	operating-points-v2 = <&cluster0_opp>;
+ 	proc-supply = <&mt6358_vproc12_reg>;
+ 	sram-supply = <&mt6358_vsram_proc12_reg>;
+@@ -1099,3 +1103,11 @@
+ 		};
+ 	};
+ };
++
++&cluster1_opp {
++	opp1-2106000000 {
++		opp-hz = /bits/ 64 <2106000000>;
++		opp-microvolt = <1050000>;
++		required-opps = <&opp2_15>;
++	};
++};

@@ -1,0 +1,174 @@
+--- a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
+@@ -1104,7 +1104,171 @@
+ 	};
+ };
+ 
++
++&cluster0_opp {
++	opp0-793000000 {
++		opp-microvolt = <600000>;
++	};
++	opp0-910000000 {
++		opp-microvolt = <637500>;
++	};
++	opp0-1014000000 {
++		opp-microvolt = <668750>;
++	};
++	opp0-1131000000 {
++		opp-microvolt = <706250>;
++	};
++	opp0-1248000000 {
++		opp-microvolt = <737500>;
++	};
++	opp0-1326000000 {
++		opp-microvolt = <768750>;
++	};
++	opp0-1417000000 {
++		opp-microvolt = <800000>;
++	};
++	opp0-1508000000 {
++		opp-microvolt = <818750>;
++	};
++	opp0-1586000000 {
++		opp-microvolt = <843750>;
++	};
++	opp0-1625000000 {
++		opp-microvolt = <856250>;
++	};
++	opp0-1677000000 {
++		opp-microvolt = <881250>;
++	};
++	opp0-1716000000 {
++		opp-microvolt = <893750>;
++	};
++	opp0-1781000000 {
++		opp-microvolt = <925000>;
++	};
++	opp0-1846000000 {
++		opp-microvolt = <950000>;
++	};
++	opp0-1924000000 {
++		opp-microvolt = <975000>;
++	};
++	opp0-1989000000 {
++		opp-microvolt = <1000000>;
++	};
++};
++
++&opp2_00 {
++	opp-microvolt = <600000>;
++};
++
++&opp2_01 {
++	opp-microvolt = <637500>;
++};
++
++&opp2_02 {
++	opp-microvolt = <668750>;
++};
++
++&opp2_03 {
++	opp-microvolt = <706250>;
++};
++
++&opp2_04 {
++	opp-microvolt = <737500>;
++};
++
++&opp2_05 {
++	opp-microvolt = <768750>;
++};
++
++&opp2_06 {
++	opp-microvolt = <800000>;
++};
++
++&opp2_07 {
++	opp-microvolt = <818750>;
++};
++
++&opp2_08 {
++	opp-microvolt = <843750>;
++};
++
++&opp2_09 {
++	opp-microvolt = <856250>;
++};
++
++&opp2_10 {
++	opp-microvolt = <881250>;
++};
++
++&opp2_11 {
++	opp-microvolt = <893750>;
++};
++
++&opp2_12 {
++	opp-microvolt = <925000>;
++};
++
++&opp2_13 {
++	opp-microvolt = <950000>;
++};
++
++&opp2_14 {
++	opp-microvolt = <975000>;
++};
++
++&opp2_15 {
++	opp-microvolt = <1000000>;
++};
++
+ &cluster1_opp {
++	opp1-793000000 {
++		opp-microvolt = <675000>;
++	};
++	opp1-910000000 {
++		opp-microvolt = <700000>;
++	};
++	opp1-1014000000 {
++		opp-microvolt = <725000>;
++	};
++	opp1-1131000000 {
++		opp-microvolt = <750000>;
++	};
++	opp1-1248000000 {
++		opp-microvolt = <775000>;
++	};
++	opp1-1326000000 {
++		opp-microvolt = <800000>;
++	};
++	opp1-1417000000 {
++		opp-microvolt = <825000>;
++	};
++	opp1-1508000000 {
++		opp-microvolt = <850000>;
++	};
++	opp1-1586000000 {
++		opp-microvolt = <875000>;
++	};
++	opp1-1625000000 {
++		opp-microvolt = <887500>;
++	};
++	opp1-1677000000 {
++		opp-microvolt = <906250>;
++	};
++	opp1-1716000000 {
++		opp-microvolt = <925000>;
++	};
++	opp1-1781000000 {
++		opp-microvolt = <950000>;
++	};
++	opp1-1846000000 {
++		opp-microvolt = <975000>;
++	};
++	opp1-1924000000 {
++		opp-microvolt = <1000000>;
++	};
++	opp1-1989000000 {
++		opp-microvolt = <1025000>;
++	};
+ 	opp1-2106000000 {
+ 		opp-hz = /bits/ 64 <2106000000>;
+ 		opp-microvolt = <1050000>;
