@@ -11,6 +11,11 @@ depend() {
 
 start() {
 	ebegin "Starting MediaTek CONSYS Wi-Fi"
+	if [ -r /usr/share/realme-rmx1831/wifi.cfg ]; then
+		mkdir -p /data/misc/wifi
+		cp -f /usr/share/realme-rmx1831/wifi.cfg /data/misc/wifi/wifi.cfg
+		chmod 0644 /data/misc/wifi/wifi.cfg
+	fi
 	modprobe mtk_btif && \
 	modprobe wmt_drv && \
 	modprobe wmt_chrdev_wifi && \

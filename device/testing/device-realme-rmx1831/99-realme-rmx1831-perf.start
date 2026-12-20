@@ -62,12 +62,41 @@ set_irq_cpu "mtk btif tx dma" 1
 set_irq_cpu "xhci-hcd:usb1" 1
 set_irq_cpu "mtk btif rx dma" 3
 set_irq_cpu "BTIF_WAKEUP_IRQ" 3
-set_irq_cpu "AHB_SLAVE_HIF" 3
+set_irq_cpu "AHB_SLAVE_HIF" 4
 set_irq_cpu "11201000.usb" 3
 set_irq_cpu "10205000.iommu" 1
 set_irq_cpu "11016000.i2c" 1
 
-# 4. Steer Plasma UI & compositor threads onto Cortex-A73 with priority + uclamp boost
+# 4. Wi-Fi IRQ/RPS/XPS steering, CAM mode, dbgLevel spam suppression, and Plasma UI boosts
+(
+	i=0
+	while [ "$i" -lt 25 ]; do
+		if [ -d /sys/class/net/wlan0/queues ] && [ -w /proc/net/wlan/dbgLevel ]; then
+			echo "0xff:0x01" > /proc/net/wlan/dbgLevel 2>/dev/null || true
+			for q in /sys/class/net/wlan0/queues/rx-*; do
+				[ -w "$q/rps_cpus" ] && echo f0 > "$q/rps_cpus" 2>/dev/null || true
+			done
+			for q in /sys/class/net/wlan0/queues/tx-*; do
+				[ -w "$q/xps_cpus" ] && echo f0 > "$q/xps_cpus" 2>/dev/null || true
+			done
+			set_irq_cpu "AHB_SLAVE_HIF" 4
+			if command -v uclampset >/dev/null 2>&1; then
+				for t in hif_thread tx_thread rx_thread; do
+					for pid in $(pidof "$t" 2>/dev/null); do
+						uclampset -a -p "$pid" -m 600 >/dev/null 2>&1 || true
+					done
+				done
+			fi
+			if [ "$(cat /sys/class/net/wlan0/operstate 2>/dev/null)" = "up" ]; then
+				[ -w /proc/net/wlan/setCAM ] && echo "CAM 1" > /proc/net/wlan/setCAM 2>/dev/null || true
+				break
+			fi
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+) &
+
 if command -v uclampset >/dev/null 2>&1; then
 	(
 		i=0
