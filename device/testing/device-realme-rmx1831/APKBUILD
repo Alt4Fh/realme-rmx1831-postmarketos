@@ -3,7 +3,7 @@ maintainer=""
 pkgname=device-realme-rmx1831
 pkgdesc="Realme U1"
 pkgver=1
-pkgrel=48
+pkgrel=49
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -26,6 +26,7 @@ depends="
 	py3-numpy
 	python3
 	reboot-mode
+	streamtube
 	tzdata
 	util-linux-misc
 	wireless-regdb

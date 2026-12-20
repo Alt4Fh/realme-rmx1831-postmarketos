@@ -43,6 +43,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           git clone --depth=1 https://gitlab.nura.eco/nura/pmaports.git "$RUNNER_TEMP/pmaports"
           cp -a device/testing/* "$RUNNER_TEMP/pmaports/device/testing/"
+          cp -a main/* "$RUNNER_TEMP/pmaports/main/"
 
       - name: Cache pmbootstrap distfiles and ccache
         uses: actions/cache@v4
@@ -50,7 +51,7 @@ jobs:
           path: |
             ${{ runner.temp }}/pmbootstrap_work/cache_distfiles
             ${{ runner.temp }}/pmbootstrap_work/cache_ccache_x86_64
-          key: pmb-cache-${{ hashFiles('device/testing/*/APKBUILD') }}
+          key: pmb-cache-${{ hashFiles('device/testing/*/APKBUILD', 'main/*/APKBUILD') }}
           restore-keys: |
             pmb-cache-
 
@@ -94,6 +95,7 @@ jobs:
             build --arch=aarch64 --lax \
             firmware-realme-rmx1831 \
             linux-postmarketos-mediatek-mt6771 \
+            streamtube \
             device-realme-rmx1831
 
       - name: Collect built packages
