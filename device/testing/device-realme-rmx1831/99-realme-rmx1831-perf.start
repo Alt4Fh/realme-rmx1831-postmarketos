@@ -51,6 +51,8 @@ set_irq_cpu "panfrost-gpu" 5
 set_irq_cpu "panfrost-mmu" 5
 set_irq_cpu "11013000.spi" 6
 set_irq_cpu "11240000.mmc" 6
+set_irq_cpu "19180000.apu" 6
+set_irq_cpu "19280000.apu" 7
 set_irq_cpu "14008000.ovl" 2
 set_irq_cpu "14009000.ovl" 2
 set_irq_cpu "1400a000.ovl" 2

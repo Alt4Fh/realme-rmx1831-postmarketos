@@ -1,0 +1,275 @@
+--- a/drivers/gpu/drm/apu/Kconfig
++++ b/drivers/gpu/drm/apu/Kconfig
+@@ -3,7 +3,7 @@
+ config DRM_APU
+ 	tristate "APU (AI Processor Unit)"
+ 	depends on DRM
+-	select DRM_GEM_DMA_HELPER
++	select DRM_GEM_SHMEM_HELPER
+ 	select DRM_SCHED
+ 	help
+ 	  Provides a DRM driver infrastructure for AI Processor Unit (APU)
+--- a/drivers/gpu/drm/apu/apu_internal.h
++++ b/drivers/gpu/drm/apu/apu_internal.h
+@@ -8,11 +8,11 @@
+ #include <linux/workqueue.h>
+ 
+ #include <drm/drm_drv.h>
+-#include <drm/drm_gem_dma_helper.h>
++#include <drm/drm_gem_shmem_helper.h>
+ #include <drm/gpu_scheduler.h>
+ 
+ struct apu_gem_object {
+-	struct drm_gem_dma_object base;
++	struct drm_gem_shmem_object base;
+ 	struct mutex mutex;
+ 	struct sg_table *iommu_sgt;
+ 	int iommu_refcount;
+@@ -110,7 +110,7 @@
+ 
+ static inline struct apu_gem_object *to_apu_bo(struct drm_gem_object *obj)
+ {
+-	return container_of(to_drm_gem_dma_obj(obj), struct apu_gem_object,
++	return container_of(to_drm_gem_shmem_obj(obj), struct apu_gem_object,
+ 			    base);
+ }
+ 
+--- a/drivers/gpu/drm/apu/apu_drv.c
++++ b/drivers/gpu/drm/apu/apu_drv.c
+@@ -9,7 +9,7 @@
+ #include <drm/apu_drm.h>
+ #include <drm/drm_drv.h>
+ #include <drm/drm_file.h>
+-#include <drm/drm_gem_dma_helper.h>
++#include <drm/drm_gem_shmem_helper.h>
+ #include <drm/drm_ioctl.h>
+ 
+ #include "apu_internal.h"
+@@ -183,7 +183,6 @@
+ 	.llseek         = noop_llseek,
+ 	.mmap           = apu_drm_gem_mmap,
+ 	.fop_flags      = FOP_UNSIGNED_OFFSET,
+-	DRM_GEM_DMA_UNMAPPED_AREA_FOPS
+ };
+ 
+ static const struct drm_driver apu_drm_driver = {
+@@ -198,7 +197,7 @@
+ 	.num_ioctls        = ARRAY_SIZE(ioctls),
+ 	.fops              = &apu_drm_ops,
+ 	.gem_create_object = apu_gem_create_object,
+-	DRM_GEM_DMA_DRIVER_OPS,
++	DRM_GEM_SHMEM_DRIVER_OPS,
+ };
+ 
+ struct apu_drm *apu_dev_alloc(struct device *dev)
+--- a/drivers/gpu/drm/apu/apu_gem.c
++++ b/drivers/gpu/drm/apu/apu_gem.c
+@@ -4,10 +4,11 @@
+ 
+ #include <linux/iommu.h>
+ #include <linux/iova.h>
++#include <linux/scatterlist.h>
+ #include <linux/slab.h>
+ #include <linux/uaccess.h>
+ 
+-#include <drm/drm_gem_dma_helper.h>
++#include <drm/drm_gem_shmem_helper.h>
+ 
+ #include <uapi/drm/apu_drm.h>
+ 
+@@ -28,16 +29,19 @@
+ 		mutex_unlock(&apu_obj->mutex);
+ 	}
+ 
+-	drm_gem_dma_object_free(obj);
++	drm_gem_shmem_object_free(obj);
+ }
+ 
+ static const struct drm_gem_object_funcs apu_gem_object_funcs = {
+ 	.free = apu_gem_object_free,
+-	.print_info = drm_gem_dma_object_print_info,
+-	.get_sg_table = drm_gem_dma_object_get_sg_table,
+-	.vmap = drm_gem_dma_object_vmap,
+-	.mmap = drm_gem_dma_object_mmap,
+-	.vm_ops = &drm_gem_dma_vm_ops,
++	.print_info = drm_gem_shmem_object_print_info,
++	.pin = drm_gem_shmem_object_pin,
++	.unpin = drm_gem_shmem_object_unpin,
++	.get_sg_table = drm_gem_shmem_object_get_sg_table,
++	.vmap = drm_gem_shmem_object_vmap,
++	.vunmap = drm_gem_shmem_object_vunmap,
++	.mmap = drm_gem_shmem_object_mmap,
++	.vm_ops = &drm_gem_shmem_vm_ops,
+ };
+ 
+ struct drm_gem_object *apu_gem_create_object(struct drm_device *dev,
+@@ -59,7 +63,7 @@
+ 		  struct drm_file *file_priv)
+ {
+ 	struct drm_apu_gem_new *args = data;
+-	struct drm_gem_dma_object *dma_obj;
++	struct drm_gem_shmem_object *shmem_obj;
+ 	struct apu_gem_object *apu_obj;
+ 	struct drm_gem_object *gem_obj;
+ 	size_t aligned_size;
+@@ -69,11 +73,12 @@
+ 		return -EINVAL;
+ 
+ 	aligned_size = PAGE_ALIGN(args->size);
+-	dma_obj = drm_gem_dma_create(dev, aligned_size);
+-	if (IS_ERR(dma_obj))
+-		return PTR_ERR(dma_obj);
++	shmem_obj = drm_gem_shmem_create(dev, aligned_size);
++	if (IS_ERR(shmem_obj))
++		return PTR_ERR(shmem_obj);
+ 
+-	gem_obj = &dma_obj->base;
++	shmem_obj->map_wc = false;
++	gem_obj = &shmem_obj->base;
+ 	apu_obj = to_apu_bo(gem_obj);
+ 
+ 	/*
+@@ -96,22 +101,22 @@
+ 
+ static void __apu_bo_iommu_unmap_locked(struct apu_drm *apu_drm,
+ 					struct apu_gem_object *obj,
+-					int mapped_nents)
++					unsigned int mapped_nents)
+ {
+ 	unsigned long iova_pfn = PHYS_PFN(obj->iova);
+-	size_t mapped_len = 0;
+-	int i;
++	struct scatterlist *sg;
++	unsigned int i;
+ 
+-	for (i = 0; i < mapped_nents; i++) {
+-		size_t seg_len = PAGE_ALIGN(obj->iommu_sgt->sgl[i].length);
++	for_each_sgtable_sg(obj->iommu_sgt, sg, i) {
++		size_t seg_len;
+ 
++		if (i >= mapped_nents)
++			break;
++		seg_len = PAGE_ALIGN(sg->length);
+ 		iommu_unmap(apu_drm->domain, PFN_PHYS(iova_pfn), seg_len);
+ 		iova_pfn += PHYS_PFN(seg_len);
+-		mapped_len += seg_len;
+ 	}
+ 
+-	sg_free_table(obj->iommu_sgt);
+-	kfree(obj->iommu_sgt);
+ 	obj->iommu_sgt = NULL;
+ 
+ 	free_iova(&apu_drm->iovad, PHYS_PFN(obj->iova));
+@@ -136,23 +141,17 @@
+ 	mutex_unlock(&obj->mutex);
+ }
+ 
+-static struct sg_table *apu_get_sg_table(struct drm_gem_object *obj)
+-{
+-	if (obj->funcs && obj->funcs->get_sg_table)
+-		return obj->funcs->get_sg_table(obj);
+-	return ERR_PTR(-EINVAL);
+-}
+-
+ int apu_bo_iommu_map(struct apu_drm *apu_drm, struct drm_gem_object *obj)
+ {
+ 	struct apu_gem_object *apu_obj = to_apu_bo(obj);
+-	struct scatterlist *sgl;
++	struct scatterlist *sg;
++	struct sg_table *sgt;
+ 	unsigned long iova_pfn;
+ 	unsigned long cur_pfn;
+ 	phys_addr_t phys;
+ 	size_t total_buf_space;
+ 	int ret;
+-	int i;
++	unsigned int i;
+ 
+ 	mutex_lock(&apu_obj->mutex);
+ 	apu_obj->iommu_refcount++;
+@@ -161,14 +160,15 @@
+ 		return 0;
+ 	}
+ 
+-	apu_obj->iommu_sgt = apu_get_sg_table(obj);
+-	if (IS_ERR(apu_obj->iommu_sgt)) {
+-		ret = PTR_ERR(apu_obj->iommu_sgt);
++	sgt = drm_gem_shmem_get_pages_sgt(&apu_obj->base);
++	if (IS_ERR(sgt)) {
++		ret = PTR_ERR(sgt);
+ 		apu_obj->iommu_sgt = NULL;
+ 		apu_obj->iommu_refcount--;
+ 		mutex_unlock(&apu_obj->mutex);
+ 		return ret;
+ 	}
++	apu_obj->iommu_sgt = sgt;
+ 
+ 	total_buf_space = obj->size;
+ 	iova_pfn = alloc_iova_fast(&apu_drm->iovad,
+@@ -176,8 +176,6 @@
+ 				   apu_drm->iova_limit_pfn, true);
+ 	if (!iova_pfn) {
+ 		dev_err(apu_drm->dev, "Failed to allocate iova address\n");
+-		sg_free_table(apu_obj->iommu_sgt);
+-		kfree(apu_obj->iommu_sgt);
+ 		apu_obj->iommu_sgt = NULL;
+ 		apu_obj->iommu_refcount--;
+ 		mutex_unlock(&apu_obj->mutex);
+@@ -186,11 +184,10 @@
+ 
+ 	apu_obj->iova = PFN_PHYS(iova_pfn);
+ 	cur_pfn = iova_pfn;
+-	sgl = apu_obj->iommu_sgt->sgl;
+-	for (i = 0; i < apu_obj->iommu_sgt->nents; i++) {
+-		size_t seg_len = PAGE_ALIGN(sgl[i].length);
++	for_each_sgtable_sg(apu_obj->iommu_sgt, sg, i) {
++		size_t seg_len = PAGE_ALIGN(sg->length);
+ 
+-		phys = page_to_phys(sg_page(&sgl[i]));
++		phys = sg_phys(sg);
+ 		ret = iommu_map(apu_drm->domain, PFN_PHYS(cur_pfn), phys,
+ 				seg_len, IOMMU_READ | IOMMU_WRITE, GFP_KERNEL);
+ 		if (ret) {
+--- a/drivers/gpu/drm/apu/apu_sched.c
++++ b/drivers/gpu/drm/apu/apu_sched.c
+@@ -3,6 +3,7 @@
+ // Copyright 2020 BayLibre SAS
+ // Forward-ported & hardened for MT8183 on Linux 6.18.
+ 
++#include <linux/dma-mapping.h>
+ #include <linux/dma-resv.h>
+ #include <linux/idr.h>
+ #include <linux/slab.h>
+@@ -106,6 +107,16 @@
+ 	spin_unlock_irqrestore(&core->ctx_lock, flags);
+ 
+ 	if (matched) {
++		unsigned int i;
++
++		for (i = 0; i < matched->bo_count; i++) {
++			struct apu_gem_object *apu_obj = to_apu_bo(matched->bos[i]);
++
++			if (apu_obj->iommu_sgt)
++				dma_sync_sgtable_for_cpu(matched->apu->dev,
++							 apu_obj->iommu_sgt,
++							 DMA_BIDIRECTIONAL);
++		}
+ 		ida_free(&req_ida, matched->id);
+ 		if (matched->sync_out) {
+ 			spin_lock_irqsave(&complete_lock, cflags);
+@@ -297,6 +308,15 @@
+ 	list_add_tail(&apu_req->node, &core->requests);
+ 	spin_unlock_irqrestore(&core->ctx_lock, flags);
+ 
++	for (u32 i = 0; i < job->bo_count; i++) {
++		struct apu_gem_object *apu_obj = to_apu_bo(job->bos[i]);
++
++		if (apu_obj->iommu_sgt)
++			dma_sync_sgtable_for_device(job->apu->dev,
++						    apu_obj->iommu_sgt,
++						    DMA_BIDIRECTIONAL);
++	}
++
+ 	ret = core->ops->send_request(job);
+ 	if (ret < 0)
+ 		goto err_del_req;
