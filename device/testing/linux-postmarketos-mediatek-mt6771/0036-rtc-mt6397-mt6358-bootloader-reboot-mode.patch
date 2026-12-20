@@ -1,0 +1,76 @@
+--- a/drivers/rtc/rtc-mt6397.c
++++ b/drivers/rtc/rtc-mt6397.c
+@@ -32,6 +32,8 @@
+ #define RTC_BBPU_CLR		BIT(1)
+ #define RTC_BBPU_RELOAD		BIT(5)
+ #define RTC_AL_SEC_AUTO_PDN	(BIT(8) | BIT(6))
++#define RTC_PDN1		0x002c
++#define RTC_PDN1_FAST_BOOT	BIT(13)
+ 
+ static int mtk_rtc_write_trigger(struct mt6397_rtc *rtc)
+ {
+@@ -123,6 +125,37 @@
+ 	return NOTIFY_DONE;
+ }
+ 
++struct mtk_rtc_reboot_ctx {
++	struct notifier_block nb;
++	struct mt6397_rtc *rtc;
++};
++
++static int mtk_rtc_mt6358_reboot_notifier(struct notifier_block *nb,
++					  unsigned long code, void *data)
++{
++	struct mtk_rtc_reboot_ctx *ctx =
++		container_of(nb, struct mtk_rtc_reboot_ctx, nb);
++	struct mt6397_rtc *rtc = ctx->rtc;
++	const char *cmd = data;
++
++	if (code != SYS_RESTART || !cmd || strcmp(cmd, "bootloader"))
++		return NOTIFY_DONE;
++
++	pr_info("mtk_rtc_mt6358: setting RTC_PDN1_FAST_BOOT for bootloader reboot\n");
++
++	mutex_lock(&rtc->lock);
++	regmap_write(rtc->regmap, rtc->addr_base + RTC_PROT, RTC_PROT_UNLOCK1);
++	mtk_rtc_write_trigger(rtc);
++	regmap_write(rtc->regmap, rtc->addr_base + RTC_PROT, RTC_PROT_UNLOCK2);
++	mtk_rtc_write_trigger(rtc);
++	regmap_update_bits(rtc->regmap, rtc->addr_base + RTC_PDN1,
++			   RTC_PDN1_FAST_BOOT, RTC_PDN1_FAST_BOOT);
++	mtk_rtc_write_trigger(rtc);
++	mutex_unlock(&rtc->lock);
++
++	return NOTIFY_DONE;
++}
++
+ static irqreturn_t mtk_rtc_irq_handler_thread(int irq, void *data)
+ {
+ 	struct mt6397_rtc *rtc = data;
+@@ -381,6 +414,8 @@
+ 	rtc->rtc_dev->set_start_time = true;
+ 
+ 	if (of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6358-rtc")) {
++		struct mtk_rtc_reboot_ctx *rctx;
++
+ 		ret = devm_register_sys_off_handler(&pdev->dev,
+ 						    SYS_OFF_MODE_POWER_OFF,
+ 						    SYS_OFF_PRIO_HIGH,
+@@ -388,6 +423,17 @@
+ 						    rtc);
+ 		if (ret)
+ 			dev_warn(&pdev->dev, "Failed to register power-off handler: %d\n", ret);
++
++		rctx = devm_kzalloc(&pdev->dev, sizeof(*rctx), GFP_KERNEL);
++		if (rctx) {
++			rctx->rtc = rtc;
++			rctx->nb.notifier_call = mtk_rtc_mt6358_reboot_notifier;
++			rctx->nb.priority = 255;
++			ret = devm_register_reboot_notifier(&pdev->dev, &rctx->nb);
++			if (ret)
++				dev_warn(&pdev->dev,
++					 "Failed to register reboot-mode handler: %d\n", ret);
++		}
+ 	}
+ 
+ 	return devm_rtc_register_device(rtc->rtc_dev);
