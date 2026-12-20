@@ -4,8 +4,8 @@
 # 1. Re-apply VM/scheduler sysctls after postmarketos-zram-swap overrides swappiness/min_free_kbytes
 sysctl -p /etc/sysctl.d/99-realme-rmx1831-perf.conf >/dev/null 2>&1 || true
 
-# 2. Tune eMMC/SD/ZRAM queues, noatime, MGLRU/THP, GPU devfreq, and schedutil
-mount -o remount,noatime / 2>/dev/null || true
+# 2. Tune eMMC/SD/loop/ZRAM queues, noatime+commit=30, MGLRU/THP, GPU devfreq, and schedutil
+mount -o remount,noatime,commit=30 / 2>/dev/null || true
 for blk in /sys/block/mmcblk0/queue /sys/block/mmcblk1/queue; do
 	if [ -d "$blk" ]; then
 		echo kyber > "$blk/scheduler" 2>/dev/null || true
@@ -13,6 +13,10 @@ for blk in /sys/block/mmcblk0/queue /sys/block/mmcblk1/queue; do
 		echo 0 > "$blk/iostats" 2>/dev/null || true
 	fi
 done
+if [ -d /sys/block/loop0/queue ]; then
+	echo 256 > /sys/block/loop0/queue/read_ahead_kb 2>/dev/null || true
+	echo 0 > /sys/block/loop0/queue/iostats 2>/dev/null || true
+fi
 [ -w /sys/block/zram0/queue/read_ahead_kb ] && echo 0 > /sys/block/zram0/queue/read_ahead_kb 2>/dev/null || true
 [ -w /sys/block/zram0/mem_limit ] && echo 1610612736 > /sys/block/zram0/mem_limit 2>/dev/null || true
 
@@ -26,7 +30,7 @@ if [ -w /sys/kernel/mm/lru_gen/min_ttl_ms ]; then
 	echo 1000 > /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null || true
 fi
 if [ -w /sys/class/devfreq/13040000.gpu/polling_interval ]; then
-	echo 20 > /sys/class/devfreq/13040000.gpu/polling_interval 2>/dev/null || true
+	echo 16 > /sys/class/devfreq/13040000.gpu/polling_interval 2>/dev/null || true
 fi
 
 for p in /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us; do
@@ -98,15 +102,39 @@ set_irq_cpu "11016000.i2c" 1
 ) &
 
 if command -v uclampset >/dev/null 2>&1; then
+	for pid in $(pidof jbd2/loop0p2-8 2>/dev/null); do
+		uclampset -a -p "$pid" -m 400 >/dev/null 2>&1 || true
+		renice -n -3 -p "$pid" >/dev/null 2>&1 || true
+	done
 	(
 		i=0
 		while [ "$i" -lt 30 ]; do
-			for name in kwin_wayland plasmashell plasma-keyboard maliit-keyboard kscreenlocker_greet; do
+			for name in kwin_wayland plasmashell plasma-keyboard maliit-keyboard kscreenlocker_greet kded6 pulseaudio Xwayland; do
 				for pid in $(pidof "$name" 2>/dev/null); do
-					uclampset -a -p "$pid" -m 800 >/dev/null 2>&1 || true
 					case "$name" in
-						kwin_wayland|plasma-keyboard) renice -n -5 -p "$pid" >/dev/null 2>&1 || true ;;
-						plasmashell) renice -n -2 -p "$pid" >/dev/null 2>&1 || true ;;
+						kwin_wayland)
+							uclampset -a -p "$pid" -m 900 >/dev/null 2>&1 || true
+							renice -n -10 -p "$pid" >/dev/null 2>&1 || true
+							;;
+						plasma-keyboard|maliit-keyboard|kscreenlocker_greet)
+							uclampset -a -p "$pid" -m 800 >/dev/null 2>&1 || true
+							renice -n -5 -p "$pid" >/dev/null 2>&1 || true
+							;;
+						plasmashell)
+							uclampset -a -p "$pid" -m 800 >/dev/null 2>&1 || true
+							renice -n -3 -p "$pid" >/dev/null 2>&1 || true
+							;;
+						Xwayland)
+							uclampset -a -p "$pid" -m 700 >/dev/null 2>&1 || true
+							renice -n -3 -p "$pid" >/dev/null 2>&1 || true
+							;;
+						kded6)
+							uclampset -a -p "$pid" -m 600 >/dev/null 2>&1 || true
+							;;
+						pulseaudio)
+							uclampset -a -p "$pid" -m 500 >/dev/null 2>&1 || true
+							renice -n -8 -p "$pid" >/dev/null 2>&1 || true
+							;;
 					esac
 				done
 			done

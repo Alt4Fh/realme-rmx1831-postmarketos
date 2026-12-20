@@ -3,7 +3,7 @@ maintainer=""
 pkgname=device-realme-rmx1831
 pkgdesc="Realme U1"
 pkgver=1
-pkgrel=47
+pkgrel=48
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -35,6 +35,7 @@ makedepends="devicepkg-dev libdrm-dev"
 subpackages="$pkgname-openrc"
 source="
 	10-rmx1831-multiboot.files
+	50-rmx1831-plasma.sh
 	91-realme-rmx1831-audio.rules
 	92-realme-rmx1831-otg.rules
 	93-realme-rmx1831-consys.rules
@@ -122,6 +123,8 @@ package() {
 		"$pkgdir"/etc/libcamera/ipa/softisp/s5k3l6.yaml
 	install -Dm644 "$srcdir"/libcamera-softisp.sh \
 		"$pkgdir"/etc/profile.d/libcamera-softisp.sh
+	install -Dm644 "$srcdir"/50-rmx1831-plasma.sh \
+		"$pkgdir"/etc/profile.d/50-rmx1831-plasma.sh
 	install -Dm644 "$srcdir"/megapixels-realme-rmx1831.conf \
 		"$pkgdir"/etc/megapixels/config/realme,rmx1831.conf
 	install -Dm755 "$srcdir"/megapixels-postprocess-rmx1831.sh \
@@ -194,11 +197,12 @@ openrc() {
 
 sha512sums="
 323b671846c334c5694be02fca45f7237de97c756662c499a81e12d1e094c04c7c0e4a4bc89511459c12c485e597917a32c11f77df2593b305770ae8cac60ace  10-rmx1831-multiboot.files
+19c7cb747c8a28dad2edb1e315eecfb7c5fd45be8bf8fbd219bde8cd957dc0e30531123c1a149c263566b756926829a5712b67d014f4c821f94e2f9405ece52b  50-rmx1831-plasma.sh
 07781218d2eeae0e5fe8c39a67966a3e3f8231ab9f23122e5f9f720faf3e56df42ba0aa43827756da34e6d30fcb2dd8fa3fc2dfc3a3abe6682502bbb0b0f6888  91-realme-rmx1831-audio.rules
 9bf8ca4d724b0294759b6c15f341307eb3f454e2a876cbed7cb9ced5bc735c455d157fd76d5dee7ebbfc0166cd23b3fd48d0804ea3ccfa1eb15ccfe2f3c60cda  92-realme-rmx1831-otg.rules
 d50c9456a3532aff3cc6c757944807f310b8f30bc08375dd88bf40fc8891c5d3916a74b94ceb34dbe89d773ad1ebf12891dfa116a5fdd3542cab37587401b044  93-realme-rmx1831-consys.rules
-8c950ebb9481b3cacf5ddb893dc1e51ff31faa13f884d0cbfbca362f9d84b0cdfd57adaab3480ef511d27436afc1b82913b00dce3f7eea62b8f87ed58b44dce1  99-realme-rmx1831-perf.conf
-3d0599fbf35a861b979d2956a0ed0a3dc3fe49729add0c0fcdf54772cd6447f733c4f3970df47178751b17bee904c90d967396d5063afab6c5c35fc4c941624a  99-realme-rmx1831-perf.start
+f5e681ef27ddd4391a117a73a4efa45dd3252baac3685b34b3ac7bdf66f9203aa64ede7ddb338e3196b5cf9f3d30505eb1e0cca49b11e2bb902c899ea5969f14  99-realme-rmx1831-perf.conf
+605764f1683ac6be008d16b8b228ff0248337565e808173a2f3f7df20dab71a13850964c1649426405cc3e60fabe5b81097ee4a83c4d6ac3f0eb973f654094e4  99-realme-rmx1831-perf.start
 a5703ed5fa1c748631def1a5caacfbe7074deb33335beb3b96c13a3889c6e75f2e43c39217f85ddec98d95fb0230fc1ba77a0605b6faa775bae797e15ddf1edc  99-realme-rmx1831.gschema.override
 ce6a8779aff2aac6278a3e3e5cbc5e65d36c099f060781c49b57a1b927d8c60444e89c59004a8d0ef1fb9a6f9ce8bb52b2c35b02c03ef7875aa7a3117138f74d  HiFi.conf
 937c23d9e0c5ea8e4d235f97b4654d9cfd7e35574bab0c90c1e4bc0ecc33a7812378fa4aea76d25507d16ff8976984f605e0dd80c373c4407347238903f412ce  apu_cmd.h
