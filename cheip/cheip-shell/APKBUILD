@@ -14,9 +14,9 @@ makedepends="linux-firmware-qcom gcc musl-dev cargo eudev-dev libinput-dev libdr
 	gstreamer-dev gst-plugins-base-dev"
 install="$pkgname.post-install $pkgname.post-upgrade"
 triggers="$pkgname.trigger=/boot"
-options="net !pmb:crossdirect"
+options="net !check !pmb:crossdirect"
 # Il tarball lo crea la CI con git archive dal tag
-source="cheip-os-$pkgver.tar.gz"
+source="cheip-os-$pkgver.tar.gz cheip-shell-aarch64"
 builddir="$srcdir/cheip-os-$pkgver"
 
 # Release builds bring the shell cross-compiled with Skia (CI job "shell"):
@@ -26,6 +26,11 @@ _prebuilt() { [ -x "$builddir/prebuilt/cheip-shell-$CARCH" ]; }
 prepare() {
 	unset RUSTC_WRAPPER
 	default_prepare
+	if [ -f "$srcdir"/cheip-shell-$CARCH ]; then
+		mkdir -p "$builddir"/prebuilt
+		cp "$srcdir"/cheip-shell-$CARCH "$builddir"/prebuilt/cheip-shell-$CARCH
+		chmod 755 "$builddir"/prebuilt/cheip-shell-$CARCH
+	fi
 	_prebuilt && return 0
 	cd shell
 	cargo fetch --locked
@@ -43,6 +48,7 @@ build() {
 	case "$CARCH" in
 	armv7) export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a7 -C target-feature=+neon,+vfp4" ;;
 	esac
+	export CARGO_BUILD_JOBS="${JOBS:-$(nproc)}"
 	cargo build --frozen --release --no-default-features --features device --bin cheip-shell
 	cd ..
 	${CC:-gcc} $CFLAGS -O2 $(pkg-config --cflags libdrm) tools/gpuflip/gpuflip.c \
@@ -143,4 +149,5 @@ package() {
 
 sha512sums="
 a144328b19ee05a1076a3413965eb99804174be1f1e40271bbd35938954607b659b94a9ea068cfc627321295fda89cb5240f3975747aa502be5d233d7c7c5ec4  cheip-os-0.6.42.tar.gz
+20a20d4aa40ac481ce3d5ad11a4da5668cfa4781e07555e04e33777b2e0da4e499f9fc3cbe66ec816b05f895d4e15f46d1fd432db8017ff9e61c8f046cca371b  cheip-shell-aarch64
 "
