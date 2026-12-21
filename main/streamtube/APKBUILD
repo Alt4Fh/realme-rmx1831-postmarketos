@@ -39,12 +39,14 @@ source="$pkgname-$pkgver-pmos$_pmosrel.tar.gz::https://github.com/Alt4Fh/Stream-
 builddir="$srcdir/Stream-Tube-PostmarketOS-$pkgver-pmos$_pmosrel"
 
 prepare() {
+	unset RUSTC_WRAPPER
 	default_prepare
 
 	cargo fetch --locked
 }
 
 build() {
+	unset RUSTC_WRAPPER
 	export RUST_FONTCONFIG_DLOPEN=1
 	export RUSTFLAGS="-C target-feature=-crt-static"
 	cargo build --release --frozen

@@ -24,6 +24,7 @@ builddir="$srcdir/cheip-os-$pkgver"
 _prebuilt() { [ -x "$builddir/prebuilt/cheip-shell-$CARCH" ]; }
 
 prepare() {
+	unset RUSTC_WRAPPER
 	default_prepare
 	_prebuilt && return 0
 	cd shell
@@ -31,6 +32,7 @@ prepare() {
 }
 
 build() {
+	unset RUSTC_WRAPPER
 	if _prebuilt; then
 		${CC:-gcc} $CFLAGS -O2 $(pkg-config --cflags libdrm) tools/gpuflip/gpuflip.c \
 			-o tools/gpuflip/cheip-gpuflip -lgbm -lEGL -lGLESv2 -ldrm
@@ -48,6 +50,7 @@ build() {
 }
 
 check() {
+	unset RUSTC_WRAPPER
 	# the shell's tests run in its own CI
 	_prebuilt && return 0
 	cd shell
