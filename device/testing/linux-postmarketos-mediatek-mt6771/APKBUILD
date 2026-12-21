@@ -1,7 +1,7 @@
 maintainer="Jack 'Kekzoz' Knightly <J__A__K@hotmail.com>"
 pkgname=linux-postmarketos-mediatek-mt6771
 pkgver=7.3_rc3
-pkgrel=82
+pkgrel=83
 pkgdesc="Upstream kernel for MT6771-based devices"
 arch="aarch64"
 url="https://git.kernel.org"
@@ -177,6 +177,6 @@ f4ca128b78e0196c5132b429fba26f5e486ece5b82e1a29946fb3f3c1590b6c0e4b338b6db0f1df3
 38b64366963ff2e14ebaa5604dfcac8520dfeeb926d4bac2a35d1dbe12ac2417605684337983da151ad2486b7b6fe18746dbd2772754dc0ff8b34bf56495faac  0039-drm-apu-cacheable-shmem-bos.patch
 d381647df0e94c75c435dfd4f55a66789ad085bede4da185ef78ce499af47067788ed29abe2876b28510a3ba25b19d3684f79369ff6d5a965a3f1cb647e228ea  0040-spi-mt65xx-use-runtime-pm-autosuspend.patch
 4b3ad2c05fe9a580c125f1afbd73905b2f21529434fa383d2fc28b1d7f982cc4bf89d35d403791ed5912b425e32fc40fad22045792270a5d7a76c45e157cfbb7  0041-input-himax-hx83112a-harden-spi-esd.patch
-d6f1bd3187630083624eaa34898d90a240b483eb432e120004cca3c0d52d347965b332121e5f520efc8b11a6209a335267a7393d2980bed14657ef2fc52be72a  config-postmarketos-mediatek-mt6771.aarch64
+82e0bf3d9f590ebefdfb8b3c9fa9ba5b76d4ca9d1ec7be7db1dc80f9937a29bc63f2eb47b86a9efab6acc0d1c14900927753a450dcff14582f84eb1a0d26d272  config-postmarketos-mediatek-mt6771.aarch64
 76616acf799cc0dc63b998a4ca17a7b3f4665d42bfc991a305dba2cb790ba7b212b025c95a2e8d80d794a37a2245d53ed270ab9033e8dbaad5472318bf6cd3ec  mtk-consys-7.3.tar.gz
 "
