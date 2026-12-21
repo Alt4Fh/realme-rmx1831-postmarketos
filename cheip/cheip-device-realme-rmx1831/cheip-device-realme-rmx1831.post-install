@@ -1,0 +1,6 @@
+#!/bin/sh
+# Disable Lumia-only cheip-firmware service on Realme U1
+rc-update del cheip-firmware default >/dev/null 2>&1 || true
+# Ensure MT6631 Wi-Fi init service stays enabled
+rc-update add mtk-wifi default >/dev/null 2>&1 || true
+exit 0

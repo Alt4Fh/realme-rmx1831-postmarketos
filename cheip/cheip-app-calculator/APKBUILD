@@ -1,0 +1,29 @@
+# Maintainer: Eugenio Casale <cheipstudio@gmail.com>
+# A Cheip app that runs as its own program: installed, removed and updated
+# from the Store on its own. Its version is its own (raise pkgver to send an
+# update of this app alone); the source is the Cheip OS release tarball
+pkgname=cheip-app-calculator
+pkgver=1.0.0
+pkgrel=0
+_osver=0.6.42
+pkgdesc="Cheip OS Calculator"
+url="https://cheipstudio.org"
+arch="armv7 aarch64"
+license="GPL-3.0-or-later"
+depends="libxkbcommon wayland-libs-client fontconfig freetype"
+# dependencies are listed above: the build chroot has none of them installed
+options="!check !strip !tracedeps"
+source="cheip-os-$_osver.tar.gz"
+builddir="$srcdir/cheip-os-$_osver"
+
+build() {
+	[ -x prebuilt/cheip-calc-$CARCH ]
+}
+
+package() {
+	install -Dm755 prebuilt/cheip-calc-$CARCH "$pkgdir"/usr/bin/cheip-calc
+}
+
+sha512sums="
+a144328b19ee05a1076a3413965eb99804174be1f1e40271bbd35938954607b659b94a9ea068cfc627321295fda89cb5240f3975747aa502be5d233d7c7c5ec4  cheip-os-0.6.42.tar.gz
+"

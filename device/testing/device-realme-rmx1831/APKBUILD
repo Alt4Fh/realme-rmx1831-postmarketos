@@ -3,13 +3,14 @@ maintainer=""
 pkgname=device-realme-rmx1831
 pkgdesc="Realme U1"
 pkgver=1
-pkgrel=50
+pkgrel=51
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
 options="!check !archcheck"
 depends="
 	alsa-utils
+	cheip-device-realme-rmx1831
 	firmware-realme-rmx1831
 	gpsd
 	gpsd-clients

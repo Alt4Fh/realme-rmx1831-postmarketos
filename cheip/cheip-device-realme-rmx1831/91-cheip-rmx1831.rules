@@ -1,0 +1,2 @@
+# Allow video group (cheip-shell running as non-root user) to toggle panel bl_power
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/bin/chgrp video /sys/class/backlight/%k/bl_power", RUN+="/bin/chmod g+w /sys/class/backlight/%k/bl_power"

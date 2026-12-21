@@ -1,0 +1,22 @@
+# Maintainer: Alt4Fh <Alt4Fh@users.noreply.github.com>
+pkgname=cheip-device-realme-rmx1831
+pkgver=0.1.0
+pkgrel=0
+pkgdesc="Cheip OS configuration for Realme U1 (RMX1831)"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell postmarketos-ui-cheip alsa-ucm-conf alsa-utils util-linux-misc"
+install="$pkgname.post-install $pkgname.post-upgrade"
+source="shell.env 91-cheip-rmx1831.rules"
+options="!check"
+
+package() {
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	install -Dm644 "$srcdir"/91-cheip-rmx1831.rules "$pkgdir"/usr/lib/udev/rules.d/91-cheip-rmx1831.rules
+}
+
+sha512sums="
+606051e2812dc750f345081f483aa09096fcdd3cf9d336630a3635c17c37247fa6376d9e330bb63df9129221c5a0727f01f46dba84f55c4a1bd9f2c350237441  shell.env
+b7efc5da64afb009da18187618a2fe0cf754ba43d76630e6bcfd66dd8020b1fff9368ddeac97574be709fbf53aa9ac6cdd2f540524cad7740ecbfd4d21ac1715  91-cheip-rmx1831.rules
+"

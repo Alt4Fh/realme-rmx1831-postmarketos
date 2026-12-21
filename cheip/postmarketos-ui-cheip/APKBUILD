@@ -1,0 +1,34 @@
+# Maintainer: Eugenio Casale <cheipstudio@gmail.com>
+# Pacchetto UI per pmbootstrap: "pmbootstrap config ui cheip"
+pkgname=postmarketos-ui-cheip
+# placeholder: the real version (the RELEASE file) is written here at build
+# time by the release and by scripts/pmaports-cheip.sh
+pkgver=0.6.42
+pkgrel=0
+pkgdesc="Cheip OS: interfaccia leggera per telefoni con 1 GB di RAM"
+url="https://cheipstudio.org"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell networkmanager networkmanager-wifi wpa_supplicant waydroid webkit2gtk-6.0 py3-gobject3 gtk4.0 adwaita-icon-theme xdg-desktop-portal"
+# The browser is Cheip Web (WebKit 6, GTK 4): light, mobile pages, one process
+install="$pkgname.post-install"
+# Repository OTA firmato e chiave pubblica per verificarlo
+source="cheip-os.rsa.pub"
+options="!check"
+
+package() {
+	install -Dm644 "$srcdir"/cheip-os.rsa.pub "$pkgdir"/etc/apk/keys/cheip-os.rsa.pub
+	# Lumia: the screen is the UEFI framebuffer (simple-framebuffer), simpledrm
+	# must be in the initramfs so the boot splash and the console show up
+	mkdir -p "$pkgdir"/usr/share/mkinitfs/modules
+	echo simpledrm > "$pkgdir"/usr/share/mkinitfs/modules/10-cheip-display.modules
+	# App Android preinstallate, aggiunte dalla CI se disponibili
+	for apk in "$srcdir"/*.apk; do
+		[ -f "$apk" ] && install -Dm644 "$apk" "$pkgdir"/usr/share/cheip/preinstall/"$(basename "$apk")"
+	done
+	return 0
+}
+
+sha512sums="
+bdd9a1ad5f2ed324a4428abc12b2ff16c52d4afbd378856b08a823a795ac8b0e19de0157b170f9855ea679aa0dfae53d59a6efce7301b575f6e61b22163c6685  cheip-os.rsa.pub
+"

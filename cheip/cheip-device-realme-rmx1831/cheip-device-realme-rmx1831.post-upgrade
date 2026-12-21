@@ -1,0 +1,4 @@
+#!/bin/sh
+rc-update del cheip-firmware default >/dev/null 2>&1 || true
+rc-update add mtk-wifi default >/dev/null 2>&1 || true
+exit 0

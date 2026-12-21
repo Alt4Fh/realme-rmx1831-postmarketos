@@ -1,0 +1,38 @@
+#!/bin/sh
+rc-update add cheip-shell default >/dev/null 2>&1 || true
+# Bluetooth headphones and speakers (A2DP) for every app, through ALSA
+rc-update add bluealsa default >/dev/null 2>&1 || true
+rc-service bluealsa start >/dev/null 2>&1 || true
+# Our own files in /etc are never edited by hand: when apk kept an old copy
+# and wrote the new one as .apk-new (0.4.90 ran an old init script), use it
+for f in /etc/NetworkManager/conf.d/cheip-wifi.conf /etc/doas.d/cheip.conf \
+	/etc/init.d/cheip-bootcheck /etc/init.d/cheip-firmware /etc/init.d/cheip-shell \
+	/etc/init.d/cheip-usb /etc/modprobe.d/cheip-gpu.conf /etc/sysctl.d/90-cheip.conf; do
+	[ -e "$f.apk-new" ] && mv -f "$f.apk-new" "$f"
+done
+# Boot logo: cheip-bootfix writes Theme=cheip in plymouthd.conf and rebuilds
+# the initramfs when it is missing. A changed theme clears it so it is rebuilt
+T=/usr/share/plymouth/themes/cheip
+if [ -d "$T" ]; then
+	mkdir -p /var/lib/cheip
+	# "-r2": phones repaired from the installer boot an initramfs with the
+	# postmarketOS splash and an unchanged theme; rebuild it once on every phone
+	h=$(cat "$T"/* | md5sum | cut -d' ' -f1)-r2
+	if [ "$h" != "$(cat /var/lib/cheip/plymouth-theme 2>/dev/null)" ]; then
+		sed -i '/^Theme=cheip/d' /etc/plymouth/plymouthd.conf 2>/dev/null
+		echo "$h" > /var/lib/cheip/plymouth-theme
+	fi
+fi
+# 0.6.18 by hand: the audio codec module was kept from loading (it crashed
+# the kernel). The kernel that leaves the codec alone makes that unneeded
+modinfo -p snd_soc_wcd9306 2>/dev/null | grep -q bringup && rm -f /etc/modprobe.d/cheip-no-wcd9306.conf
+# Lighter system (0.6.22 battery audit): no syslog daemon writing to the card
+# all day (the shell and the services keep their own logs), no login
+# prompts on the five hidden consoles, Android's memory settings rewritten
+rc-update del logbookd default >/dev/null 2>&1 && rc-service logbookd stop >/dev/null 2>&1
+sed -i 's/^\(tty[2-6]::\)/#\1/' /etc/inittab 2>/dev/null
+# Out-of-tree modules (voice calls) into the module index
+[ -d /lib/modules/6.16.12 ] && depmod 6.16.12 >/dev/null 2>&1
+# A new initramfs makes postmarketOS rewrite /boot: put the Lumia files back
+[ -x /usr/libexec/cheip/cheip-bootfix ] && /usr/libexec/cheip/cheip-bootfix >/dev/null 2>&1
+exit 0

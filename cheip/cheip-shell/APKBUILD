@@ -1,0 +1,143 @@
+# Maintainer: Eugenio Casale <cheipstudio@gmail.com>
+pkgname=cheip-shell
+# placeholder: the real version (the RELEASE file) is written here at build
+# time by the release and by scripts/pmaports-cheip.sh
+pkgver=0.6.42
+pkgrel=0
+pkgdesc="Shell di Cheip OS: home, controlli, app di sistema, OTA"
+url="https://cheipstudio.org"
+arch="armv7 aarch64 x86_64"
+license="GPL-3.0-or-later"
+depends="dtc python3 postmarketos-bootsplash libstdc++ umtprd cloud-utils-growpart e2fsprogs-extra lsblk findmnt doas mesa-dri-gallium mesa-egl mesa-gbm mesa-utils busybox-extras wireless-regdb libcap-setcap dropbear networkmanager-cli iw gnome-keyring util-linux-misc modemmanager rmtfs rmtfs-openrc mobile-broadband-provider-info bluez alsa-utils bluez-alsa bluez-alsa-openrc bluez-alsa-utils alsa-ucm-conf
+	gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav mupdf-tools yt-dlp nodejs espeak-ng qmi-utils"
+makedepends="linux-firmware-qcom gcc musl-dev cargo eudev-dev libinput-dev libdrm-dev mesa-dev libxkbcommon-dev fontconfig-dev libseat-dev
+	gstreamer-dev gst-plugins-base-dev"
+install="$pkgname.post-install $pkgname.post-upgrade"
+triggers="$pkgname.trigger=/boot"
+options="net !pmb:crossdirect"
+# Il tarball lo crea la CI con git archive dal tag
+source="cheip-os-$pkgver.tar.gz"
+builddir="$srcdir/cheip-os-$pkgver"
+
+# Release builds bring the shell cross-compiled with Skia (CI job "shell"):
+# no Rust build under emulation then
+_prebuilt() { [ -x "$builddir/prebuilt/cheip-shell-$CARCH" ]; }
+
+prepare() {
+	default_prepare
+	_prebuilt && return 0
+	cd shell
+	cargo fetch --locked
+}
+
+build() {
+	if _prebuilt; then
+		${CC:-gcc} $CFLAGS -O2 $(pkg-config --cflags libdrm) tools/gpuflip/gpuflip.c \
+			-o tools/gpuflip/cheip-gpuflip -lgbm -lEGL -lGLESv2 -ldrm
+		return 0
+	fi
+	cd shell
+	# Lumia 735: Cortex-A7 with NEON and VFPv4. Generic armv7 code leaves both unused
+	case "$CARCH" in
+	armv7) export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a7 -C target-feature=+neon,+vfp4" ;;
+	esac
+	cargo build --frozen --release --no-default-features --features device --bin cheip-shell
+	cd ..
+	${CC:-gcc} $CFLAGS -O2 $(pkg-config --cflags libdrm) tools/gpuflip/gpuflip.c \
+		-o tools/gpuflip/cheip-gpuflip -lgbm -lEGL -lGLESv2 -ldrm
+}
+
+check() {
+	# the shell's tests run in its own CI
+	_prebuilt && return 0
+	cd shell
+	case "$CARCH" in
+	armv7) export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=cortex-a7 -C target-feature=+neon,+vfp4" ;;
+	esac
+	cargo test --frozen --release --no-default-features --features device --lib
+}
+
+package() {
+	if _prebuilt; then
+		install -Dm755 prebuilt/cheip-shell-$CARCH "$pkgdir"/usr/bin/cheip-shell
+	else
+		install -Dm755 shell/target/release/cheip-shell "$pkgdir"/usr/bin/cheip-shell
+	fi
+	# Novagram's call engine (tgcalls) and the libraries it brings along
+	if [ -f prebuilt/cheip-calls-$CARCH.tar.gz ]; then
+		mkdir -p "$pkgdir"/usr/libexec
+		tar -xzf prebuilt/cheip-calls-$CARCH.tar.gz -C "$pkgdir"/usr/libexec
+	fi
+	install -Dm755 system/cheip-session "$pkgdir"/usr/libexec/cheip/cheip-session
+	install -Dm755 system/cheip-helper "$pkgdir"/usr/libexec/cheip/cheip-helper
+	install -Dm755 system/cheip-user-migrate "$pkgdir"/usr/libexec/cheip/cheip-user-migrate
+	# Cheip Web, the browser (WebKit; dependencies in postmarketos-ui-cheip)
+	install -Dm755 system/cheip-web/cheip-web "$pkgdir"/usr/bin/cheip-web
+	# Linux apps open and save files with the Cheip OS picker (portal backend)
+	install -Dm755 system/portal/cheip-portal "$pkgdir"/usr/libexec/cheip/cheip-portal
+	install -Dm644 system/portal/cheip.portal "$pkgdir"/usr/share/xdg-desktop-portal/portals/cheip.portal
+	install -Dm644 system/portal/cheip-portals.conf "$pkgdir"/usr/share/xdg-desktop-portal/cheip-portals.conf
+	install -Dm644 system/portal/org.freedesktop.impl.portal.desktop.cheip.service "$pkgdir"/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.cheip.service
+	install -Dm755 system/cheip-preinstall "$pkgdir"/usr/libexec/cheip/cheip-preinstall
+	install -Dm755 system/cheip-shell.initd "$pkgdir"/etc/init.d/cheip-shell
+	install -Dm755 system/cheip-bootcheck "$pkgdir"/etc/init.d/cheip-bootcheck
+	install -Dm755 system/cheip-firmware "$pkgdir"/usr/libexec/cheip/cheip-firmware
+	# WCN3620 WLAN NV (linux-firmware qcom/apq8016/WCNSS_qcom_wlan_nv_sbc.bin)
+	install -Dm644 firmware/WCNSS_qcom_wlan_nv_wcn3620.bin "$pkgdir"/usr/share/cheip/wlan/WCNSS_qcom_wlan_nv.bin
+	install -Dm755 system/cheip-firmware.initd "$pkgdir"/etc/init.d/cheip-firmware
+	install -Dm755 system/cheip-usb "$pkgdir"/usr/libexec/cheip/cheip-usb
+	install -Dm755 system/cheip-usb.initd "$pkgdir"/etc/init.d/cheip-usb
+	install -Dm755 system/cheip-gpu "$pkgdir"/usr/libexec/cheip/cheip-gpu
+	install -Dm755 tools/gpuflip/cheip-gpuflip "$pkgdir"/usr/libexec/cheip/cheip-gpuflip
+	install -Dm644 system/www/index.html "$pkgdir"/usr/share/cheip/www/index.html
+	# Store pictures of the Cheip apps (rendered from the shell, scripts/store-shots.py)
+	for f in system/shots/*.jpg; do
+		[ -e "$f" ] && install -Dm644 "$f" "$pkgdir"/usr/share/cheip/shots/"$(basename "$f")"
+	done
+	install -Dm755 system/cheip-report "$pkgdir"/usr/libexec/cheip/cheip-report
+	install -Dm755 system/cheip-remote "$pkgdir"/usr/libexec/cheip/cheip-remote
+	install -Dm755 system/cheip-charge "$pkgdir"/usr/libexec/cheip/cheip-charge
+	install -Dm755 system/cheip-bootfix "$pkgdir"/usr/libexec/cheip/cheip-bootfix
+	install -Dm755 system/cheip-apk-hook "$pkgdir"/etc/apk/commit_hooks.d/cheip-bootfix.sh
+	install -Dm755 system/cheip-cmdline "$pkgdir"/usr/libexec/cheip/cheip-cmdline
+	# Boot logo (Plymouth theme, goes into the initramfs)
+	for f in system/plymouth/cheip/*; do
+		install -Dm644 "$f" "$pkgdir"/usr/share/plymouth/themes/cheip/"$(basename "$f")"
+	done
+	install -Dm755 scripts/dtb-lumia.py "$pkgdir"/usr/libexec/cheip/dtb-lumia.py
+	install -Dm644 system/cheip-wifi.conf "$pkgdir"/etc/NetworkManager/conf.d/cheip-wifi.conf
+	install -Dm644 keys/claude-dev.pub "$pkgdir"/usr/share/cheip/claude-dev.pub
+	install -Dm644 system/cheip-gpu.modprobe "$pkgdir"/etc/modprobe.d/cheip-gpu.conf
+	install -Dm644 system/cheip-sysctl.conf "$pkgdir"/etc/sysctl.d/90-cheip.conf
+	# ALSA UCM profile of the Lumia 735 sound card (card driver apq8096,
+	# long name "Lumia 735"): speaker, headphones, earpiece, mics
+	install -Dm644 "system/ucm/Lumia 735.conf" "$pkgdir/usr/share/alsa/ucm2/conf.d/apq8096/Lumia 735.conf"
+	install -Dm644 system/ucm/Lumia735/HiFi.conf "$pkgdir"/usr/share/alsa/ucm2/Lumia735/HiFi.conf
+	# Voice calls: q6voice for the Lumia kernel (kernel/q6voice, built out of
+	# tree against 6.16.12), loaded by alias from the DT. cheip-voice holds
+	# the CS-Voice PCM open while a call runs
+	if [ "$CARCH" = armv7 ]; then
+		for f in kernel/prebuilt/6.16.12/*.ko; do
+			install -Dm644 "$f" "$pkgdir"/lib/modules/6.16.12/extra/cheip/"$(basename "$f")"
+		done
+	fi
+	install -Dm755 system/cheip-voice "$pkgdir"/usr/libexec/cheip-voice
+	# Adreno 305B microcode (the A305B uses the A330 one). In firmware/updates so
+	# it never clashes with a linux-firmware package in the image
+	for f in a330_pm4.fw a330_pfp.fw; do
+		src=$(ls /lib/firmware/qcom/$f* 2>/dev/null | head -n 1)
+		if [ -n "$src" ]; then
+			install -Dm644 "$src" "$pkgdir"/lib/firmware/updates/qcom/"$(basename "$src")"
+		else
+			echo "warning: $f not found in linux-firmware-qcom" >&2
+		fi
+	done
+	install -Dm600 system/cheip.doas.conf "$pkgdir"/etc/doas.d/cheip.conf
+	install -Dm644 system/90-cheip.rules "$pkgdir"/usr/lib/udev/rules.d/90-cheip.rules
+	install -Dm644 system/cheip-sensors.rules "$pkgdir"/usr/share/polkit-1/rules.d/50-cheip-sensors.rules
+	install -Dm644 system/cheip-network.rules "$pkgdir"/usr/share/polkit-1/rules.d/50-cheip-network.rules
+}
+
+sha512sums="
+a144328b19ee05a1076a3413965eb99804174be1f1e40271bbd35938954607b659b94a9ea068cfc627321295fda89cb5240f3975747aa502be5d233d7c7c5ec4  cheip-os-0.6.42.tar.gz
+"

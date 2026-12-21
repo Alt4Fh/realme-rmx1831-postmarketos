@@ -44,6 +44,7 @@ jobs:
           git clone --depth=1 https://gitlab.nura.eco/nura/pmaports.git "$RUNNER_TEMP/pmaports"
           cp -a device/testing/* "$RUNNER_TEMP/pmaports/device/testing/"
           cp -a main/* "$RUNNER_TEMP/pmaports/main/"
+          cp -a cheip "$RUNNER_TEMP/pmaports/"
 
       - name: Cache pmbootstrap distfiles and ccache
         uses: actions/cache@v4
@@ -51,7 +52,7 @@ jobs:
           path: |
             ${{ runner.temp }}/pmbootstrap_work/cache_distfiles
             ${{ runner.temp }}/pmbootstrap_work/cache_ccache_x86_64
-          key: pmb-cache-${{ hashFiles('device/testing/*/APKBUILD', 'main/*/APKBUILD') }}
+          key: pmb-cache-${{ hashFiles('device/testing/*/APKBUILD', 'main/*/APKBUILD', 'cheip/*/APKBUILD') }}
           restore-keys: |
             pmb-cache-
 
@@ -73,7 +74,7 @@ jobs:
           ssh_keys = False
           sudo_timer = True
           timezone = UTC
-          ui = plasma-mobile
+          ui = cheip
           ui_extras = True
           user = user
           work = $RUNNER_TEMP/pmbootstrap_work
@@ -95,6 +96,9 @@ jobs:
             build --arch=aarch64 --lax \
             firmware-realme-rmx1831 \
             linux-postmarketos-mediatek-mt6771 \
+            cheip-shell \
+            postmarketos-ui-cheip \
+            cheip-device-realme-rmx1831 \
             streamtube \
             device-realme-rmx1831
 

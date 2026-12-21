@@ -1,0 +1,15 @@
+#!/bin/sh
+# Aggiunge il repository OTA di Cheip OS e abilita i servizi di base
+repo="https://cheipstudio-cmyk.github.io/cheip-os/ota/stable"
+sed -i "/updates.cheipstudio.org/d" /etc/apk/repositories 2>/dev/null
+grep -qxF "$repo" /etc/apk/repositories 2>/dev/null || echo "$repo" >> /etc/apk/repositories
+rc-update add networkmanager default >/dev/null 2>&1 || true
+rc-update add modemmanager default >/dev/null 2>&1 || true
+rc-update add bluetooth default >/dev/null 2>&1 || true
+rc-update add cheip-shell default >/dev/null 2>&1 || true
+rc-update add cheip-bootcheck default >/dev/null 2>&1 || true
+rc-update add cheip-firmware default >/dev/null 2>&1 || true
+rc-update add cheip-usb default >/dev/null 2>&1 || true
+# Niente login testuale sullo schermo del telefono: lo usa la shell
+sed -i "s/^tty1::/#tty1::/" /etc/inittab 2>/dev/null || true
+exit 0
