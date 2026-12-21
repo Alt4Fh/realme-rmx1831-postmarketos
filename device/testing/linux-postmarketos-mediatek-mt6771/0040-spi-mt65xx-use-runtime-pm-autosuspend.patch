@@ -1,0 +1,25 @@
+--- a/drivers/spi/spi-mt65xx.c	2026-12-21 13:01:50.769101496 +0530
++++ b/drivers/spi/spi-mt65xx.c	2026-12-21 13:02:21.266028209 +0530
+@@ -1323,11 +1323,14 @@
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to register irq\n");
+ 
++	pm_runtime_set_autosuspend_delay(dev, 200);
++	pm_runtime_use_autosuspend(dev);
+ 	pm_runtime_enable(dev);
+ 
+ 	ret = spi_register_controller(host);
+ 	if (ret) {
+ 		pm_runtime_disable(dev);
++		pm_runtime_dont_use_autosuspend(dev);
+ 		return dev_err_probe(dev, ret, "failed to register host\n");
+ 	}
+ 
+@@ -1365,6 +1368,7 @@
+ 
+ 	pm_runtime_put_noidle(&pdev->dev);
+ 	pm_runtime_disable(&pdev->dev);
++	pm_runtime_dont_use_autosuspend(&pdev->dev);
+ }
+ 
+ static int mtk_spi_suspend(struct device *dev)

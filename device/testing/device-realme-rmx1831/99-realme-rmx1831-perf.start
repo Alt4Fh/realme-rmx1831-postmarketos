@@ -71,6 +71,13 @@ set_irq_cpu "11201000.usb" 3
 set_irq_cpu "10205000.iommu" 1
 set_irq_cpu "11016000.i2c" 1
 
+# Keep touchscreen SPI controller clocks warm while awake (suspend still gates them)
+[ -w /sys/devices/platform/soc/11013000.spi/power/control ] && \
+	echo on > /sys/devices/platform/soc/11013000.spi/power/control 2>/dev/null || true
+for pid in $(pidof spi0 2>/dev/null); do
+	chrt -f -p 45 "$pid" >/dev/null 2>&1 || true
+done
+
 # 4. Wi-Fi IRQ/RPS/XPS steering, CAM mode, dbgLevel spam suppression, and Plasma UI boosts
 (
 	i=0
@@ -115,6 +122,15 @@ if command -v uclampset >/dev/null 2>&1; then
 						kwin_wayland)
 							uclampset -a -p "$pid" -m 900 >/dev/null 2>&1 || true
 							renice -n -10 -p "$pid" >/dev/null 2>&1 || true
+							for tid_dir in /proc/"$pid"/task/*; do
+								_comm=$(cat "$tid_dir/comm" 2>/dev/null)
+								case "$_comm" in
+									kwin_wayland|DSI-1|libinput-connec)
+										chrt -r -p 5 "${tid_dir##*/}" >/dev/null 2>&1 || true
+										;;
+								esac
+							done
+							unset _comm
 							;;
 						plasma-keyboard|maliit-keyboard|kscreenlocker_greet)
 							uclampset -a -p "$pid" -m 800 >/dev/null 2>&1 || true

@@ -1,0 +1,130 @@
+--- a/drivers/input/touchscreen/himax_hx83112b.c	2026-12-21 13:01:59.240890817 +0530
++++ b/drivers/input/touchscreen/himax_hx83112b.c	2026-12-21 13:02:21.305028110 +0530
+@@ -27,6 +27,7 @@
+ #include <linux/property.h>
+ #include <linux/regmap.h>
+ #include <linux/spi/spi.h>
++#include <linux/workqueue.h>
+ 
+ #include <drm/drm_panel.h>
+ 
+@@ -118,9 +119,13 @@
+ 	const struct firmware *fw;
+ 	struct drm_panel_follower panel_follower;
+ 	bool following_panel;
++	struct work_struct esd_work;
++	unsigned int esd_zero_cnt;
+ 	struct touchscreen_properties props;
+ };
+ 
++static int himax_spi_power_on(struct himax_ts_data *ts);
++
+ static inline void himax_put_le32(u8 *dst, u32 val)
+ {
+ 	__le32 le = cpu_to_le32(val);
+@@ -466,6 +471,10 @@
+ 	if (x == HIMAX_INVALID_COORD || y == HIMAX_INVALID_COORD)
+ 		return false;
+ 
++	if ((ts->props.max_x && x > ts->props.max_x) ||
++	    (ts->props.max_y && y > ts->props.max_y))
++		return false;
++
+ 	input_mt_slot(ts->input_dev, point_index);
+ 	input_mt_report_slot_state(ts->input_dev, MT_TOOL_FINGER, true);
+ 	touchscreen_report_pos(ts->input_dev, &ts->props, x, y, true);
+@@ -520,17 +529,48 @@
+ 	return himax_bus_read(ts, HX83100A_REG_FW_EVENT_STACK, event, length);
+ };
+ 
++static bool himax_event_is_uniform(const struct himax_event *event, u8 *val_out)
++{
++	const u8 *data = (const u8 *)event;
++	u8 first = data[0];
++	size_t i;
++
++	for (i = 1; i < sizeof(*event); i++) {
++		if (data[i] != first)
++			return false;
++	}
++
++	*val_out = first;
++	return true;
++}
++
+ static int himax_handle_input(struct himax_ts_data *ts)
+ {
+ 	int error;
+ 	struct himax_event event;
++	u8 uniform_val;
+ 
+ 	error = ts->chip->read_events(ts, &event, sizeof(event));
+ 	if (error) {
+-		dev_err(ts->dev, "Failed to read input event: %d\n", error);
++		dev_err_ratelimited(ts->dev, "Failed to read input event: %d\n",
++				    error);
+ 		return error;
+ 	}
+ 
++	if (ts->spi && himax_event_is_uniform(&event, &uniform_val)) {
++		if (uniform_val == 0xeb || uniform_val == 0xec ||
++		    uniform_val == 0xed ||
++		    (uniform_val == 0x00 && ++ts->esd_zero_cnt >= 4)) {
++			ts->esd_zero_cnt = 0;
++			dev_warn_ratelimited(ts->dev,
++					     "Himax ESD/safe-mode (0x%02x), scheduling reset\n",
++					     uniform_val);
++			schedule_work(&ts->esd_work);
++		}
++		return 0;
++	}
++	ts->esd_zero_cnt = 0;
++
+ 	/*
+ 	 * Only process the current event when it has a valid checksum but
+ 	 * don't consider it a fatal error when it doesn't.
+@@ -543,13 +583,9 @@
+ 
+ static irqreturn_t himax_irq_handler(int irq, void *dev_id)
+ {
+-	int error;
+ 	struct himax_ts_data *ts = dev_id;
+ 
+-	error = himax_handle_input(ts);
+-	if (error)
+-		return IRQ_NONE;
+-
++	himax_handle_input(ts);
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -1068,11 +1104,21 @@
+ 	return himax_spi_power_on(ts);
+ }
+ 
++static void himax_esd_work_fn(struct work_struct *work)
++{
++	struct himax_ts_data *ts = container_of(work, struct himax_ts_data,
++						esd_work);
++
++	himax_irq_set(ts, false);
++	himax_spi_power_on(ts);
++}
++
+ static int himax_panel_unpreparing(struct drm_panel_follower *follower)
+ {
+ 	struct himax_ts_data *ts = container_of(follower, struct himax_ts_data,
+ 						panel_follower);
+ 
++	cancel_work_sync(&ts->esd_work);
+ 	himax_irq_set(ts, false);
+ 	return 0;
+ }
+@@ -1119,6 +1165,7 @@
+ 
+ 	mutex_init(&ts->spi_lock);
+ 	mutex_init(&ts->irq_lock);
++	INIT_WORK(&ts->esd_work, himax_esd_work_fn);
+ 	spi_set_drvdata(spi, ts);
+ 
+ 	ts->dev = dev;
