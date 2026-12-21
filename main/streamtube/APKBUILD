@@ -5,7 +5,7 @@ _pmosrel=1
 pkgrel=4
 pkgdesc="Lightweight native YouTube client built with GPUI and libmpv (postmarketOS mobile layout)"
 url="https://github.com/Alt4Fh/Stream-Tube-PostmarketOS"
-arch="aarch64 x86_64"
+arch="aarch64"
 license="MIT"
 depends="
 	ffmpeg
@@ -15,56 +15,27 @@ depends="
 	wayland-libs-client
 	yt-dlp
 "
-makedepends="
-	cargo
-	clang-libclang
-	cmake
-	fontconfig-dev
-	freetype-dev
-	libx11-dev
-	libxcb-dev
-	libxcursor-dev
-	libxi-dev
-	libxkbcommon-dev
-	libxrandr-dev
-	openssl-dev
-	pkgconf
-	vulkan-headers
-	vulkan-loader-dev
-	wayland-dev
-	zstd-dev
-"
-options="net !check !pmb:crossdirect" # net: cargo fetch; !check: avoid rebuilding tests in qemu-aarch64
-source="$pkgname-$pkgver-pmos$_pmosrel.tar.gz::https://github.com/Alt4Fh/Stream-Tube-PostmarketOS/archive/refs/tags/v$pkgver-pmos$_pmosrel.tar.gz"
-builddir="$srcdir/Stream-Tube-PostmarketOS-$pkgver-pmos$_pmosrel"
-
-prepare() {
-	unset RUSTC_WRAPPER
-	default_prepare
-
-	cargo fetch --locked
-}
+options="!check !strip !tracedeps"
+source="StreamTube-$pkgver-aarch64-postmarketos.tar.gz::https://github.com/Alt4Fh/Stream-Tube-PostmarketOS/releases/download/v$pkgver-pmos$_pmosrel/StreamTube-$pkgver-aarch64-postmarketos.tar.gz"
+builddir="$srcdir/StreamTube-$pkgver-aarch64-postmarketos"
 
 build() {
-	unset RUSTC_WRAPPER
-	export RUST_FONTCONFIG_DLOPEN=1
-	export RUSTFLAGS="-C target-feature=-crt-static"
-	cargo build --release --frozen
+	[ -x streamtube ]
 }
 
 package() {
-	install -Dm755 target/release/streamtube \
+	install -Dm755 streamtube \
 		-t "$pkgdir"/usr/bin/
-	install -Dm644 packaging/linux/streamtube.desktop \
+	install -Dm644 streamtube.desktop \
 		-t "$pkgdir"/usr/share/applications/
-	install -Dm644 assets/logo.png \
+	install -Dm644 streamtube.png \
 		"$pkgdir"/usr/share/icons/hicolor/256x256/apps/streamtube.png
-	install -Dm644 assets/logo.svg \
+	install -Dm644 streamtube.svg \
 		"$pkgdir"/usr/share/icons/hicolor/scalable/apps/streamtube.svg
-	install -Dm644 packaging/linux/io.github.avaneesh_inamdar.StreamTube.metainfo.xml \
+	install -Dm644 io.github.avaneesh_inamdar.StreamTube.metainfo.xml \
 		-t "$pkgdir"/usr/share/metainfo/
 }
 
 sha512sums="
-49084a6e84ba0fcb710956d1ab852c8ef523bb6af90327199bb9bcffdd79a6c9679a6c5c3e10fb02de3d063e6d77cc26340215af7279c45c461eca53418d5b96  streamtube-1.0.7-pmos1.tar.gz
+3c6d3f422582e256e5750f13c700d176798b195a124e0f3619aa5338ed89483d583c01996137b596c4e74b9b49a699a188b1b65aa228f9cd67ebc7703ee7e45d  StreamTube-1.0.7-aarch64-postmarketos.tar.gz
 "
