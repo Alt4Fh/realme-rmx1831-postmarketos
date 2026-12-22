@@ -29,8 +29,10 @@ fi
 if [ -w /sys/kernel/mm/lru_gen/min_ttl_ms ]; then
 	echo 1000 > /sys/kernel/mm/lru_gen/min_ttl_ms 2>/dev/null || true
 fi
-if [ -w /sys/class/devfreq/13040000.gpu/polling_interval ]; then
-	echo 16 > /sys/class/devfreq/13040000.gpu/polling_interval 2>/dev/null || true
+if command -v gpu-boost >/dev/null 2>&1; then
+	gpu-boost med >/dev/null 2>&1 || true
+elif [ -w /sys/class/devfreq/13040000.gpu/polling_interval ]; then
+	echo 10 > /sys/class/devfreq/13040000.gpu/polling_interval 2>/dev/null || true
 fi
 
 for p in /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us; do
