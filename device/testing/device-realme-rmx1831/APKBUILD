@@ -3,7 +3,7 @@ maintainer=""
 pkgname=device-realme-rmx1831
 pkgdesc="Realme U1"
 pkgver=1
-pkgrel=50
+pkgrel=51
 url="https://postmarketos.org"
 license="MIT"
 arch="aarch64"
@@ -35,6 +35,7 @@ depends="
 makedepends="devicepkg-dev libdrm-dev"
 subpackages="$pkgname-openrc"
 source="
+	10-rmx1831-display.modules
 	10-rmx1831-multiboot.files
 	50-rmx1831-plasma.sh
 	91-realme-rmx1831-audio.rules
@@ -165,6 +166,8 @@ package() {
 		"$pkgdir"/usr/share/realme-rmx1831/setup-distro.sh
 	install -Dm755 "$srcdir"/wmt_loader-static \
 		"$pkgdir"/usr/share/realme-rmx1831/wmt_loader
+	install -Dm644 "$srcdir"/10-rmx1831-display.modules \
+		"$pkgdir"/etc/mkinitfs/modules/10-rmx1831-display.modules
 	install -Dm644 "$srcdir"/10-rmx1831-multiboot.files \
 		"$pkgdir"/etc/mkinitfs/files/10-rmx1831-multiboot.files
 	install -Dm755 "$srcdir"/rmx1831-bootcfg \
@@ -197,6 +200,7 @@ openrc() {
 }
 
 sha512sums="
+21dd0738efab13fb82a1414d8ac073e2fb1bc44b9293aaec351c5d0e8bf765b62fec7494b5849732a380c313e38cd62b60639edd7bf13eef325c102c59d762d1  10-rmx1831-display.modules
 323b671846c334c5694be02fca45f7237de97c756662c499a81e12d1e094c04c7c0e4a4bc89511459c12c485e597917a32c11f77df2593b305770ae8cac60ace  10-rmx1831-multiboot.files
 19c7cb747c8a28dad2edb1e315eecfb7c5fd45be8bf8fbd219bde8cd957dc0e30531123c1a149c263566b756926829a5712b67d014f4c821f94e2f9405ece52b  50-rmx1831-plasma.sh
 07781218d2eeae0e5fe8c39a67966a3e3f8231ab9f23122e5f9f720faf3e56df42ba0aa43827756da34e6d30fcb2dd8fa3fc2dfc3a3abe6682502bbb0b0f6888  91-realme-rmx1831-audio.rules
@@ -220,7 +224,7 @@ cd1a8ef34af51016c0322387d132210eac327c8d344af961ad9ec7cac56da5a8de99032f6430cc17
 f92da18d954c2126aec1c13761a1f662eac124b961a28dab3b3f71dffc10abb6cb8ab2b4ae6432394e4d10e103f1f4705dc431e5c9a1668e885526cdd66874a1  gpu-boost
 bb351a36ba31e75f7f441b71ff7a77b0ab0fc704a2e167aef6357d88fd6ae5a2523cca2870abf89d4fd9027ff895b34d8a1d7d5ed2609817045c1e8cf221b336  gps-status
 a9eb24a14ece228ecaeb45f20df58c93f3f655796b5086a0cbf2be626939ba4f61d6917d43a16b727c11503a785ab66b6cba2ea1654291a16c1eaaaa42778f69  gpscfg.py
-99880b7efff8c24721ed3bf5c356374fb74161d7f56a2564dd6f39f81fb5ba0ae2eb95b1125c6446d28f03aca6eab0a36fd45af6916b3decf27eab2137caaaae  init_2nd-rmx1831.sh
+00aef128474cafa5226e4441ce49d823ab82d2071109fee012fb4dc91b35190f967d8dd350db7d7863d8dd54cf3974a54389d9990306e3359069c0f6577ca162  init_2nd-rmx1831.sh
 49629c1a566927df9fa5a3d3200fe7342640f9172d03e4b0d179292384c561dcbdb61fa81ee9e6ec677d7117beec8d248251865370cf98da4b9ec09cc8ede1cd  kernel-cmdline.conf
 22e43adef2358b88643eaf120b19acb644a0db465ad22de46b1199c11d742c9af6034c8ceae1e44a346d5645081777ae3ce42b41c6c7b30680639ff7d9c257c2  libcamera-configuration.yaml
 98b6de7086dcc084ba898223fdc42b3b235b037c0283c828b65810f4724d6668ade2235a2fc00e98c16720afa17e5a618a408ee25c0247a2a24699dc28672aa2  libcamera-softisp-s5k3l6.yaml

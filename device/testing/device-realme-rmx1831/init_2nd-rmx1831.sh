@@ -16,13 +16,34 @@ trap 'reboot -f' TERM
 
 setup_udev
 
+# Load real display driver in Stage 2 so splash and Vol+ prompt render on hardware DSI
+modprobe panel-himax-hx83112a 2>/dev/null || true
+modprobe mediatek-drm 2>/dev/null || true
+for _ in $(seq 1 30); do
+	[ "$(cat /sys/class/graphics/fb0/name 2>/dev/null)" = "mediatekdrmfb" ] && break
+	sleep 0.1
+done
+udevadm settle --timeout=3 2>/dev/null || true
+echo 0 > /sys/class/graphics/fb0/blank 2>/dev/null || true
+echo 0 > /sys/class/backlight/backlight/bl_power 2>/dev/null || true
+if [ "$(cat /sys/class/backlight/backlight/brightness 2>/dev/null)" = "0" ]; then
+	echo 14 > /sys/class/backlight/backlight/brightness 2>/dev/null || true
+fi
+
 setup_usb_network
 start_unudhcpd
 
 if [ "$nosplash" != "y" ] && [ "$IN_CI" = "false" ]; then
 	setup_framebuffer
-	splash_start
-	splash_set_message "Loading"
+	chvt 1 2>/dev/null || true
+	for _cf in /usr/share/consolefonts/ter-v32b.psf.gz /usr/share/consolefonts/ter-128n.psf.gz; do
+		if [ -r "$_cf" ]; then
+			zcat "$_cf" > /tmp/boot.psf 2>/dev/null && setfont -C /dev/tty0 /tmp/boot.psf 2>/dev/null || true
+			rm -f /tmp/boot.psf
+			break
+		fi
+	done
+	printf "\033[2J\033[H\033[?25l\n  \033[1;36mRealme U1 (MT6771)\033[0m\n  Loading...\n" > /dev/tty0 2>/dev/null || true
 fi
 
 setup_dynamic_partitions "${deviceinfo_super_partitions:=}"
@@ -87,15 +108,54 @@ done
 
 read_boot_cfg
 
+vol_up_pressed() {
+	iskey KEY_HOME 2>/dev/null && return 0
+	iskey KEY_VOLUMEUP 2>/dev/null && return 0
+	grep -qE 'Volume Up.*in[[:space:]]+lo' /sys/kernel/debug/gpio 2>/dev/null && return 0
+	awk '$10=="mt6358-irq" && ($11==49 || $11==51) {for(i=2;i<=9;i++) if($i+0>0) ok=1} END{exit !ok}' /proc/interrupts 2>/dev/null && return 0
+	return 1
+}
+
 SELECTED_ROOT="$CFG_ROOT"
 # Allow Volume Up during early Stage 2 to switch to alt_root (when explicitly configured)
 if [ -n "$CFG_ALT_ROOT" ] && [ "$CFG_ALT_ROOT" != "auto" ] && [ "$CFG_ALT_ROOT" != "$CFG_ROOT" ]; then
-	if iskey KEY_VOLUMEUP 2>/dev/null; then
-		echo "$LOG_PREFIX Volume Up pressed: switching to alt_root=$CFG_ALT_ROOT"
-		beebzzr -b 1 -d 80 &
-		SELECTED_ROOT="$CFG_ALT_ROOT"
+	modprobe evdev 2>/dev/null || true
+	udevadm settle --timeout=2 2>/dev/null || true
+	mkdir -p /sys/kernel/debug
+	mount -t debugfs none /sys/kernel/debug 2>/dev/null || true
+	{
+		printf "\033[2J\033[H\033[?25l"
+		printf "\n  \033[1;36m======================================\033[0m\n"
+		printf "     \033[1;37mRealme U1 Multi-Boot Selector\033[0m\n"
+		printf "  \033[1;36m======================================\033[0m\n\n"
+		printf "  Default : %s\n" "$CFG_ROOT"
+		printf "  Alt OS  : %s\n\n" "$CFG_ALT_ROOT"
+		printf "  \033[1;33m>>> HOLD [VOLUME UP] FOR ALT OS <<<\033[0m\n\n"
+		printf "  Booting default in "
+	} > /dev/tty0 2>/dev/null || true
+	for _w in $(seq 1 50); do
+		if [ $(( (_w - 1) % 10 )) -eq 0 ]; then
+			_rem=$(( 5 - (_w - 1) / 10 ))
+			printf "%d... " "$_rem" > /dev/tty0 2>/dev/null || true
+		fi
+		if vol_up_pressed; then
+			echo "$LOG_PREFIX Volume Up pressed: switching to alt_root=$CFG_ALT_ROOT"
+			beebzzr -b 1 -d 150 &
+			printf "\n\n  \033[1;32m[OK] Volume Up detected! Booting Alt OS...\033[0m\n" > /dev/tty0 2>/dev/null || true
+			SELECTED_ROOT="$CFG_ALT_ROOT"
+			break
+		fi
+		sleep 0.1
+	done
+	umount /sys/kernel/debug 2>/dev/null || true
+	if [ "$SELECTED_ROOT" = "$CFG_ROOT" ]; then
+		printf "\n\n  \033[1;37mBooting default (%s)...\033[0m\n" "$CFG_ROOT" > /dev/tty0 2>/dev/null || true
 	fi
 else
+	if [ "$nosplash" != "y" ] && [ "$IN_CI" = "false" ]; then
+		splash_start
+		splash_set_message "Loading"
+	fi
 	check_keys
 fi
 
@@ -376,8 +436,12 @@ elif [ "$debug_shell" != "y" ]; then
 fi
 
 if [ "$IS_PMOS" -eq 1 ]; then
-	splash_set_message "Starting"
+	if [ "$nosplash" != "y" ] && [ "$IN_CI" = "false" ]; then
+		plymouth --ping 2>/dev/null || splash_start
+		splash_set_message "Starting"
+	fi
 else
+	printf "  Starting %s (%s)...\n\033[?25h" "$SELECTED_ROOT" "$init" > /dev/tty0 2>/dev/null || true
 	splash_stop
 fi
 
