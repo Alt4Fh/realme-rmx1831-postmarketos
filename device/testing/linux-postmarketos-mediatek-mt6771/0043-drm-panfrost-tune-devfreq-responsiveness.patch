@@ -1,0 +1,29 @@
+From: Realme U1 Mainline Port <local@rmx1831>
+Subject: [PATCH] drm/panfrost: lower devfreq polling interval to 16ms and upthreshold to 30%
+---
+diff --git a/drivers/gpu/drm/panfrost/panfrost_devfreq.c b/drivers/gpu/drm/panfrost/panfrost_devfreq.c
+--- a/drivers/gpu/drm/panfrost/panfrost_devfreq.c	2026-12-22 14:10:39.340764275 +0530
++++ b/drivers/gpu/drm/panfrost/panfrost_devfreq.c	2026-12-22 14:11:10.646726986 +0530
+@@ -86,7 +86,7 @@
+ 
+ static struct devfreq_dev_profile panfrost_devfreq_profile = {
+ 	.timer = DEVFREQ_TIMER_DELAYED,
+-	.polling_ms = 50, /* ~3 frames */
++	.polling_ms = 16, /* ~1 frame at 60 Hz */
+ 	.target = panfrost_devfreq_target,
+ 	.get_dev_status = panfrost_devfreq_get_dev_status,
+ };
+@@ -199,10 +199,10 @@
+ 	dev_pm_opp_put(opp);
+ 
+ 	/*
+-	 * Setup default thresholds for the simple_ondemand governor.
+-	 * The values are chosen based on experiments.
++	 * Ramp up aggressively above 30% utilization so 60Hz interactive frames
++	 * do not stall at lower OPPs waiting on coarse hysteresis.
+ 	 */
+-	pfdevfreq->gov_data.upthreshold = 45;
++	pfdevfreq->gov_data.upthreshold = 30;
+ 	pfdevfreq->gov_data.downdifferential = 5;
+ 
+ 	devfreq = devm_devfreq_add_device(dev, &panfrost_devfreq_profile,

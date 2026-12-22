@@ -1,0 +1,329 @@
+From: Realme U1 Mainline Port <local@rmx1831>
+Subject: [PATCH] soc: mediatek: dvfsrc: enable MT6771 EMI interconnect & OPP BW scaling
+---
+diff --git a/drivers/soc/mediatek/mtk-dvfsrc.c b/drivers/soc/mediatek/mtk-dvfsrc.c
+--- a/drivers/soc/mediatek/mtk-dvfsrc.c	2026-12-22 14:10:39.339764277 +0530
++++ b/drivers/soc/mediatek/mtk-dvfsrc.c	2026-12-22 14:11:10.662726967 +0530
+@@ -85,6 +85,7 @@
+ 	const struct dvfsrc_opp_desc *curr_opps;
+ 	void __iomem *regs;
+ 	int dram_type;
++	bool passthrough;
+ };
+ 
+ struct dvfsrc_soc_data {
+@@ -563,6 +564,9 @@
+ 	bool state;
+ 	int ret;
+ 
++	if (dvfsrc->passthrough)
++		return 0;
++
+ 	dev_dbg(dvfsrc->dev, "cmd: %d, data: %llu\n", cmd, data);
+ 
+ 	switch (cmd) {
+@@ -632,6 +636,11 @@
+ {
+ 	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+ 
++	if (dvfsrc->passthrough) {
++		*data = 0;
++		return 0;
++	}
++
+ 	switch (cmd) {
+ 	case MTK_DVFSRC_CMD_VCORE_LEVEL:
+ 		*data = dvfsrc->dvd->get_vcore_level(dvfsrc);
+@@ -671,8 +680,17 @@
+ 
+ 	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,
+ 		      0, 0, 0, 0, 0, 0, &ares);
+-	if (ares.a0)
+-		return dev_err_probe(&pdev->dev, -EINVAL, "DVFSRC init failed: %lu\n", ares.a0);
++	if (ares.a0) {
++		dev_warn(&pdev->dev,
++			 "DVFSRC ATF init failed (%lu), registering passthrough icc\n",
++			 ares.a0);
++		dvfsrc->passthrough = true;
++		platform_set_drvdata(pdev, dvfsrc);
++		ret = devm_of_platform_populate(&pdev->dev);
++		if (ret)
++			return dev_err_probe(&pdev->dev, ret, "Failed to populate child devices\n");
++		return 0;
++	}
+ 
+ 	dvfsrc->dram_type = ares.a1;
+ 	dev_dbg(&pdev->dev, "DRAM Type: %d\n", dvfsrc->dram_type);
+@@ -683,8 +701,14 @@
+ 		if (ret)
+ 			return ret;
+ 	} else {
++		if (dvfsrc->dram_type < 0 || dvfsrc->dram_type > 2) {
++			dev_warn(&pdev->dev, "Unexpected dram_type=%d, clamping to 0\n",
++				 dvfsrc->dram_type);
++			dvfsrc->dram_type = 0;
++		}
+ 		dvfsrc->curr_opps = &dvfsrc->dvd->opps_desc[dvfsrc->dram_type];
+ 	}
++	dev_info(&pdev->dev, "DVFSRC initialized (dram_type=%d)\n", dvfsrc->dram_type);
+ 	platform_set_drvdata(pdev, dvfsrc);
+ 
+ 	ret = devm_of_platform_populate(&pdev->dev);
+@@ -694,8 +718,12 @@
+ 	/* Everything is set up - make it run! */
+ 	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
+ 		      0, 0, 0, 0, 0, 0, &ares);
+-	if (ares.a0 & BIT(0))
+-		return dev_err_probe(&pdev->dev, -EINVAL, "Cannot start DVFSRC: %lu\n", ares.a0);
++	if (ares.a0 & BIT(0)) {
++		dev_warn(&pdev->dev,
++			 "Cannot start DVFSRC (%lu), falling back to passthrough icc\n",
++			 ares.a0);
++		dvfsrc->passthrough = true;
++	}
+ 
+ 	return 0;
+ }
+diff --git a/drivers/devfreq/mtk-cci-devfreq.c b/drivers/devfreq/mtk-cci-devfreq.c
+--- a/drivers/devfreq/mtk-cci-devfreq.c	2026-12-22 14:10:39.339764277 +0530
++++ b/drivers/devfreq/mtk-cci-devfreq.c	2026-12-22 14:11:10.676726950 +0530
+@@ -5,6 +5,8 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/devfreq.h>
++#include <linux/interconnect.h>
++#include <linux/math64.h>
+ #include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -27,8 +29,11 @@
+ 	struct regulator *sram_reg;
+ 	struct clk *cci_clk;
+ 	struct clk *inter_clk;
++	struct icc_path *icc_path;
+ 	int inter_voltage;
+ 	unsigned long pre_freq;
++	unsigned long min_freq;
++	unsigned long max_freq;
+ 	/* Avoid race condition for regulators between notify and policy */
+ 	struct mutex reg_lock;
+ 	struct notifier_block opp_nb;
+@@ -122,6 +127,27 @@
+ 	return 0;
+ }
+ 
++static void mtk_ccifreq_set_bw(struct mtk_ccifreq_drv *drv, unsigned long freq)
++{
++	u32 bw_kbps;
++
++	if (!drv->icc_path)
++		return;
++
++	if (drv->max_freq <= drv->min_freq || freq <= drv->min_freq) {
++		bw_kbps = 2000000;
++	} else if (freq >= drv->max_freq) {
++		bw_kbps = 16000000;
++	} else {
++		u64 delta = freq - drv->min_freq;
++		u64 span = drv->max_freq - drv->min_freq;
++
++		bw_kbps = 2000000U + (u32)div64_u64(14000000ULL * delta, span);
++	}
++
++	icc_set_bw(drv->icc_path, bw_kbps, bw_kbps);
++}
++
+ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
+ 			      u32 flags)
+ {
+@@ -206,6 +232,7 @@
+ 	}
+ 
+ 	drv->pre_freq = *freq;
++	mtk_ccifreq_set_bw(drv, *freq);
+ 	mutex_unlock(&drv->reg_lock);
+ 
+ 	return 0;
+@@ -315,6 +342,14 @@
+ 					       drv->soc_data->proc_max_volt),
+ 					   drv->soc_data->min_volt_shift);
+ 
++	drv->icc_path = devm_of_icc_get(dev, NULL);
++	if (IS_ERR(drv->icc_path)) {
++		ret = PTR_ERR(drv->icc_path);
++		if (ret == -EPROBE_DEFER)
++			goto out_free_resources;
++		drv->icc_path = NULL;
++	}
++
+ 	ret = clk_prepare_enable(drv->cci_clk);
+ 	if (ret)
+ 		goto out_free_resources;
+@@ -325,6 +360,13 @@
+ 		goto out_disable_cci_clk;
+ 	}
+ 
++	rate = 0;
++	opp = dev_pm_opp_find_freq_ceil(dev, &rate);
++	if (!IS_ERR(opp)) {
++		drv->min_freq = rate;
++		dev_pm_opp_put(opp);
++	}
++
+ 	rate = clk_get_rate(drv->inter_clk);
+ 	opp = dev_pm_opp_find_freq_ceil(dev, &rate);
+ 	if (IS_ERR(opp)) {
+@@ -343,6 +385,7 @@
+ 		goto out_remove_opp_table;
+ 	}
+ 
++	drv->max_freq = rate;
+ 	opp_volt = dev_pm_opp_get_voltage(opp);
+ 	dev_pm_opp_put(opp);
+ 	ret = mtk_ccifreq_set_voltage(drv, opp_volt);
+@@ -351,6 +394,7 @@
+ 			opp_volt);
+ 		goto out_remove_opp_table;
+ 	}
++	mtk_ccifreq_set_bw(drv, drv->max_freq);
+ 
+ 	passive_data = devm_kzalloc(dev, sizeof(*passive_data), GFP_KERNEL);
+ 	if (!passive_data) {
+diff --git a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
+--- a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts	2026-12-22 14:10:39.341764274 +0530
++++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts	2026-12-22 14:11:58.583017093 +0530
+@@ -8,6 +8,7 @@
+ #include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/iio/adc/mediatek,mt6358-auxadc.h>
+ #include <dt-bindings/input/input.h>
++#include <dt-bindings/interconnect/mediatek,mt8183.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
+ #include <dt-bindings/leds/common.h>
+ #include "mt6771.dtsi"
+@@ -332,6 +333,28 @@
+ 					  <0x000a5800>,
+ 					  <0x000a5800>;
+ 		};
++
++		dvfsrc: system-controller@10012000 {
++			compatible = "mediatek,mt8183-dvfsrc";
++			reg = <0 0x10012000 0 0x1000>;
++			clocks = <&infracfg CLK_INFRA_DVFSRC>;
++
++			regulators {
++				compatible = "mediatek,mt8183-dvfsrc-regulator";
++
++				dvfsrc_vcore: dvfsrc-vcore {
++					regulator-name = "dvfsrc-vcore";
++					regulator-min-microvolt = <725000>;
++					regulator-max-microvolt = <800000>;
++					regulator-always-on;
++				};
++			};
++
++			emi_icc: interconnect {
++				compatible = "mediatek,mt8183-emi";
++				#interconnect-cells = <1>;
++			};
++		};
+ 	};
+ };
+ 
+@@ -341,6 +364,7 @@
+ 
+ &cci {
+ 	proc-supply = <&mt6358_vproc12_reg>;
++	interconnects = <&emi_icc MASTER_MCUSYS &emi_icc SLAVE_DDR_EMI>;
+ };
+ 
+ &cpu0 {
+@@ -430,6 +454,7 @@
+ &gpu {
+ 	mali-supply = <&mt6358_vgpu_reg>;
+ 	sram-supply = <&mt6358_vsram_gpu_reg>;
++	interconnects = <&emi_icc MASTER_MFG &emi_icc SLAVE_DDR_EMI>;
+ };
+ 
+ &i2c1 {
+@@ -1291,13 +1316,81 @@
+ };
+ 
+ &gpu_opp_table {
++	opp-300000000 {
++		opp-avg-kBps = <1600000>;
++		opp-peak-kBps = <3200000>;
++	};
++	opp-320000000 {
++		opp-avg-kBps = <1800000>;
++		opp-peak-kBps = <3600000>;
++	};
++	opp-340000000 {
++		opp-avg-kBps = <2000000>;
++		opp-peak-kBps = <4000000>;
++	};
++	opp-360000000 {
++		opp-avg-kBps = <2200000>;
++		opp-peak-kBps = <4400000>;
++	};
++	opp-380000000 {
++		opp-avg-kBps = <2400000>;
++		opp-peak-kBps = <4800000>;
++	};
++	opp-400000000 {
++		opp-avg-kBps = <2600000>;
++		opp-peak-kBps = <5200000>;
++	};
++	opp-420000000 {
++		opp-avg-kBps = <2800000>;
++		opp-peak-kBps = <5600000>;
++	};
++	opp-460000000 {
++		opp-avg-kBps = <3200000>;
++		opp-peak-kBps = <6400000>;
++	};
++	opp-500000000 {
++		opp-avg-kBps = <3800000>;
++		opp-peak-kBps = <7200000>;
++	};
++	opp-540000000 {
++		opp-avg-kBps = <4500000>;
++		opp-peak-kBps = <8400000>;
++	};
++	opp-580000000 {
++		opp-avg-kBps = <5200000>;
++		opp-peak-kBps = <9600000>;
++	};
++	opp-620000000 {
++		opp-avg-kBps = <6000000>;
++		opp-peak-kBps = <10400000>;
++	};
++	opp-653000000 {
++		opp-avg-kBps = <6800000>;
++		opp-peak-kBps = <11200000>;
++	};
++	opp-698000000 {
++		opp-avg-kBps = <7600000>;
++		opp-peak-kBps = <12000000>;
++	};
++	opp-743000000 {
++		opp-avg-kBps = <8600000>;
++		opp-peak-kBps = <12800000>;
++	};
++	opp-800000000 {
++		opp-avg-kBps = <9600000>;
++		opp-peak-kBps = <13600000>;
++	};
+ 	opp-850000000 {
+ 		opp-hz = /bits/ 64 <850000000>;
+ 		opp-microvolt = <862500>;
++		opp-avg-kBps = <11200000>;
++		opp-peak-kBps = <14400000>;
+ 	};
+ 
+ 	opp-900000000 {
+ 		opp-hz = /bits/ 64 <900000000>;
+ 		opp-microvolt = <900000>;
++		opp-avg-kBps = <12800000>;
++		opp-peak-kBps = <16000000>;
+ 	};
+ };
