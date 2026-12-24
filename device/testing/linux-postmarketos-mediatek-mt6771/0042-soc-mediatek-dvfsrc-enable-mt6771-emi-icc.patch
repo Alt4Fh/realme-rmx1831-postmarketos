@@ -1,197 +1,10 @@
 From: Realme U1 Mainline Port <local@rmx1831>
-Subject: [PATCH] soc: mediatek: dvfsrc: enable MT6771 EMI interconnect & OPP BW scaling
+Subject: [PATCH] soc: mediatek: dvfsrc: port MT6771 0xC2000220 + spmfw + CASE2 OPP table
 ---
-diff --git a/drivers/soc/mediatek/mtk-dvfsrc.c b/drivers/soc/mediatek/mtk-dvfsrc.c
---- a/drivers/soc/mediatek/mtk-dvfsrc.c	2026-12-22 14:10:39.339764277 +0530
-+++ b/drivers/soc/mediatek/mtk-dvfsrc.c	2026-12-22 14:11:10.662726967 +0530
-@@ -85,6 +85,7 @@
- 	const struct dvfsrc_opp_desc *curr_opps;
- 	void __iomem *regs;
- 	int dram_type;
-+	bool passthrough;
- };
- 
- struct dvfsrc_soc_data {
-@@ -563,6 +564,9 @@
- 	bool state;
- 	int ret;
- 
-+	if (dvfsrc->passthrough)
-+		return 0;
-+
- 	dev_dbg(dvfsrc->dev, "cmd: %d, data: %llu\n", cmd, data);
- 
- 	switch (cmd) {
-@@ -632,6 +636,11 @@
- {
- 	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
- 
-+	if (dvfsrc->passthrough) {
-+		*data = 0;
-+		return 0;
-+	}
-+
- 	switch (cmd) {
- 	case MTK_DVFSRC_CMD_VCORE_LEVEL:
- 		*data = dvfsrc->dvd->get_vcore_level(dvfsrc);
-@@ -671,8 +680,17 @@
- 
- 	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,
- 		      0, 0, 0, 0, 0, 0, &ares);
--	if (ares.a0)
--		return dev_err_probe(&pdev->dev, -EINVAL, "DVFSRC init failed: %lu\n", ares.a0);
-+	if (ares.a0) {
-+		dev_warn(&pdev->dev,
-+			 "DVFSRC ATF init failed (%lu), registering passthrough icc\n",
-+			 ares.a0);
-+		dvfsrc->passthrough = true;
-+		platform_set_drvdata(pdev, dvfsrc);
-+		ret = devm_of_platform_populate(&pdev->dev);
-+		if (ret)
-+			return dev_err_probe(&pdev->dev, ret, "Failed to populate child devices\n");
-+		return 0;
-+	}
- 
- 	dvfsrc->dram_type = ares.a1;
- 	dev_dbg(&pdev->dev, "DRAM Type: %d\n", dvfsrc->dram_type);
-@@ -683,8 +701,14 @@
- 		if (ret)
- 			return ret;
- 	} else {
-+		if (dvfsrc->dram_type < 0 || dvfsrc->dram_type > 2) {
-+			dev_warn(&pdev->dev, "Unexpected dram_type=%d, clamping to 0\n",
-+				 dvfsrc->dram_type);
-+			dvfsrc->dram_type = 0;
-+		}
- 		dvfsrc->curr_opps = &dvfsrc->dvd->opps_desc[dvfsrc->dram_type];
- 	}
-+	dev_info(&pdev->dev, "DVFSRC initialized (dram_type=%d)\n", dvfsrc->dram_type);
- 	platform_set_drvdata(pdev, dvfsrc);
- 
- 	ret = devm_of_platform_populate(&pdev->dev);
-@@ -694,8 +718,12 @@
- 	/* Everything is set up - make it run! */
- 	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_START,
- 		      0, 0, 0, 0, 0, 0, &ares);
--	if (ares.a0 & BIT(0))
--		return dev_err_probe(&pdev->dev, -EINVAL, "Cannot start DVFSRC: %lu\n", ares.a0);
-+	if (ares.a0 & BIT(0)) {
-+		dev_warn(&pdev->dev,
-+			 "Cannot start DVFSRC (%lu), falling back to passthrough icc\n",
-+			 ares.a0);
-+		dvfsrc->passthrough = true;
-+	}
- 
- 	return 0;
- }
-diff --git a/drivers/devfreq/mtk-cci-devfreq.c b/drivers/devfreq/mtk-cci-devfreq.c
---- a/drivers/devfreq/mtk-cci-devfreq.c	2026-12-22 14:10:39.339764277 +0530
-+++ b/drivers/devfreq/mtk-cci-devfreq.c	2026-12-22 14:11:10.676726950 +0530
-@@ -5,6 +5,8 @@
- 
- #include <linux/clk.h>
- #include <linux/devfreq.h>
-+#include <linux/interconnect.h>
-+#include <linux/math64.h>
- #include <linux/minmax.h>
- #include <linux/module.h>
- #include <linux/of.h>
-@@ -27,8 +29,11 @@
- 	struct regulator *sram_reg;
- 	struct clk *cci_clk;
- 	struct clk *inter_clk;
-+	struct icc_path *icc_path;
- 	int inter_voltage;
- 	unsigned long pre_freq;
-+	unsigned long min_freq;
-+	unsigned long max_freq;
- 	/* Avoid race condition for regulators between notify and policy */
- 	struct mutex reg_lock;
- 	struct notifier_block opp_nb;
-@@ -122,6 +127,27 @@
- 	return 0;
- }
- 
-+static void mtk_ccifreq_set_bw(struct mtk_ccifreq_drv *drv, unsigned long freq)
-+{
-+	u32 bw_kbps;
-+
-+	if (!drv->icc_path)
-+		return;
-+
-+	if (drv->max_freq <= drv->min_freq || freq <= drv->min_freq) {
-+		bw_kbps = 2000000;
-+	} else if (freq >= drv->max_freq) {
-+		bw_kbps = 16000000;
-+	} else {
-+		u64 delta = freq - drv->min_freq;
-+		u64 span = drv->max_freq - drv->min_freq;
-+
-+		bw_kbps = 2000000U + (u32)div64_u64(14000000ULL * delta, span);
-+	}
-+
-+	icc_set_bw(drv->icc_path, bw_kbps, bw_kbps);
-+}
-+
- static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
- 			      u32 flags)
- {
-@@ -206,6 +232,7 @@
- 	}
- 
- 	drv->pre_freq = *freq;
-+	mtk_ccifreq_set_bw(drv, *freq);
- 	mutex_unlock(&drv->reg_lock);
- 
- 	return 0;
-@@ -315,6 +342,14 @@
- 					       drv->soc_data->proc_max_volt),
- 					   drv->soc_data->min_volt_shift);
- 
-+	drv->icc_path = devm_of_icc_get(dev, NULL);
-+	if (IS_ERR(drv->icc_path)) {
-+		ret = PTR_ERR(drv->icc_path);
-+		if (ret == -EPROBE_DEFER)
-+			goto out_free_resources;
-+		drv->icc_path = NULL;
-+	}
-+
- 	ret = clk_prepare_enable(drv->cci_clk);
- 	if (ret)
- 		goto out_free_resources;
-@@ -325,6 +360,13 @@
- 		goto out_disable_cci_clk;
- 	}
- 
-+	rate = 0;
-+	opp = dev_pm_opp_find_freq_ceil(dev, &rate);
-+	if (!IS_ERR(opp)) {
-+		drv->min_freq = rate;
-+		dev_pm_opp_put(opp);
-+	}
-+
- 	rate = clk_get_rate(drv->inter_clk);
- 	opp = dev_pm_opp_find_freq_ceil(dev, &rate);
- 	if (IS_ERR(opp)) {
-@@ -343,6 +385,7 @@
- 		goto out_remove_opp_table;
- 	}
- 
-+	drv->max_freq = rate;
- 	opp_volt = dev_pm_opp_get_voltage(opp);
- 	dev_pm_opp_put(opp);
- 	ret = mtk_ccifreq_set_voltage(drv, opp_volt);
-@@ -351,6 +394,7 @@
- 			opp_volt);
- 		goto out_remove_opp_table;
- 	}
-+	mtk_ccifreq_set_bw(drv, drv->max_freq);
- 
- 	passive_data = devm_kzalloc(dev, sizeof(*passive_data), GFP_KERNEL);
- 	if (!passive_data) {
 diff --git a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
---- a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts	2026-12-22 14:10:39.341764274 +0530
-+++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts	2026-12-22 14:11:58.583017093 +0530
+index c9057fe..3b822c9 100644
+--- a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
 @@ -8,6 +8,7 @@
  #include <dt-bindings/gpio/gpio.h>
  #include <dt-bindings/iio/adc/mediatek,mt6358-auxadc.h>
@@ -200,13 +13,13 @@ diff --git a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts b/arch/arm64
  #include <dt-bindings/interrupt-controller/irq.h>
  #include <dt-bindings/leds/common.h>
  #include "mt6771.dtsi"
-@@ -332,6 +333,28 @@
+@@ -303,6 +304,28 @@ wifi: wifi@180f0000 {
  					  <0x000a5800>,
  					  <0x000a5800>;
  		};
 +
 +		dvfsrc: system-controller@10012000 {
-+			compatible = "mediatek,mt8183-dvfsrc";
++			compatible = "mediatek,mt6771-dvfsrc";
 +			reg = <0 0x10012000 0 0x1000>;
 +			clocks = <&infracfg CLK_INFRA_DVFSRC>;
 +
@@ -229,7 +42,7 @@ diff --git a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts b/arch/arm64
  	};
  };
  
-@@ -341,6 +364,7 @@
+@@ -312,6 +335,7 @@ &auxadc {
  
  &cci {
  	proc-supply = <&mt6358_vproc12_reg>;
@@ -237,7 +50,7 @@ diff --git a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts b/arch/arm64
  };
  
  &cpu0 {
-@@ -430,6 +454,7 @@
+@@ -401,6 +425,7 @@ &mipi_tx0 {
  &gpu {
  	mali-supply = <&mt6358_vgpu_reg>;
  	sram-supply = <&mt6358_vsram_gpu_reg>;
@@ -245,85 +58,760 @@ diff --git a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts b/arch/arm64
  };
  
  &i2c1 {
-@@ -1291,13 +1316,81 @@
+@@ -567,6 +592,7 @@ &mmc0 {
+ 	hs400-ds-delay = <0x12814>;
+ 	vmmc-supply = <&mt6358_vemc_reg>;
+ 	vqmmc-supply = <&mt6358_vio18_reg>;
++	vcore-supply = <&dvfsrc_vcore>;
+ 	assigned-clocks = <&topckgen CLK_TOP_MUX_MSDC50_0>;
+ 	assigned-clock-parents = <&topckgen CLK_TOP_MSDCPLL_CK>;
+ 	non-removable;
+@@ -1292,13 +1318,81 @@ &mt6358_vsram_gpu_reg {
  };
  
  &gpu_opp_table {
 +	opp-300000000 {
++		opp-avg-kBps = <600000>;
++		opp-peak-kBps = <1200000>;
++	};
++	opp-320000000 {
++		opp-avg-kBps = <700000>;
++		opp-peak-kBps = <1400000>;
++	};
++	opp-340000000 {
++		opp-avg-kBps = <800000>;
++		opp-peak-kBps = <1600000>;
++	};
++	opp-360000000 {
++		opp-avg-kBps = <900000>;
++		opp-peak-kBps = <1800000>;
++	};
++	opp-380000000 {
++		opp-avg-kBps = <1000000>;
++		opp-peak-kBps = <2000000>;
++	};
++	opp-400000000 {
++		opp-avg-kBps = <1200000>;
++		opp-peak-kBps = <2400000>;
++	};
++	opp-420000000 {
++		opp-avg-kBps = <1400000>;
++		opp-peak-kBps = <2800000>;
++	};
++	opp-460000000 {
 +		opp-avg-kBps = <1600000>;
 +		opp-peak-kBps = <3200000>;
 +	};
-+	opp-320000000 {
-+		opp-avg-kBps = <1800000>;
-+		opp-peak-kBps = <3600000>;
++	opp-500000000 {
++		opp-avg-kBps = <1900000>;
++		opp-peak-kBps = <3800000>;
 +	};
-+	opp-340000000 {
-+		opp-avg-kBps = <2000000>;
-+		opp-peak-kBps = <4000000>;
-+	};
-+	opp-360000000 {
++	opp-540000000 {
 +		opp-avg-kBps = <2200000>;
 +		opp-peak-kBps = <4400000>;
 +	};
-+	opp-380000000 {
-+		opp-avg-kBps = <2400000>;
-+		opp-peak-kBps = <4800000>;
-+	};
-+	opp-400000000 {
++	opp-580000000 {
 +		opp-avg-kBps = <2600000>;
 +		opp-peak-kBps = <5200000>;
 +	};
-+	opp-420000000 {
-+		opp-avg-kBps = <2800000>;
-+		opp-peak-kBps = <5600000>;
-+	};
-+	opp-460000000 {
-+		opp-avg-kBps = <3200000>;
-+		opp-peak-kBps = <6400000>;
-+	};
-+	opp-500000000 {
-+		opp-avg-kBps = <3800000>;
-+		opp-peak-kBps = <7200000>;
-+	};
-+	opp-540000000 {
-+		opp-avg-kBps = <4500000>;
-+		opp-peak-kBps = <8400000>;
-+	};
-+	opp-580000000 {
-+		opp-avg-kBps = <5200000>;
-+		opp-peak-kBps = <9600000>;
-+	};
 +	opp-620000000 {
-+		opp-avg-kBps = <6000000>;
-+		opp-peak-kBps = <10400000>;
++		opp-avg-kBps = <3000000>;
++		opp-peak-kBps = <6000000>;
 +	};
 +	opp-653000000 {
-+		opp-avg-kBps = <6800000>;
-+		opp-peak-kBps = <11200000>;
++		opp-avg-kBps = <3600000>;
++		opp-peak-kBps = <7200000>;
 +	};
 +	opp-698000000 {
-+		opp-avg-kBps = <7600000>;
-+		opp-peak-kBps = <12000000>;
++		opp-avg-kBps = <4200000>;
++		opp-peak-kBps = <8400000>;
 +	};
 +	opp-743000000 {
-+		opp-avg-kBps = <8600000>;
-+		opp-peak-kBps = <12800000>;
++		opp-avg-kBps = <5000000>;
++		opp-peak-kBps = <10000000>;
 +	};
 +	opp-800000000 {
-+		opp-avg-kBps = <9600000>;
-+		opp-peak-kBps = <13600000>;
++		opp-avg-kBps = <6000000>;
++		opp-peak-kBps = <12000000>;
 +	};
  	opp-850000000 {
  		opp-hz = /bits/ 64 <850000000>;
  		opp-microvolt = <862500>;
-+		opp-avg-kBps = <11200000>;
-+		opp-peak-kBps = <14400000>;
++		opp-avg-kBps = <7000000>;
++		opp-peak-kBps = <14000000>;
  	};
  
  	opp-900000000 {
  		opp-hz = /bits/ 64 <900000000>;
  		opp-microvolt = <900000>;
-+		opp-avg-kBps = <12800000>;
++		opp-avg-kBps = <8000000>;
 +		opp-peak-kBps = <16000000>;
  	};
  };
+diff --git a/drivers/devfreq/mtk-cci-devfreq.c b/drivers/devfreq/mtk-cci-devfreq.c
+index 4c22be7..be9ac0b 100644
+--- a/drivers/devfreq/mtk-cci-devfreq.c
++++ b/drivers/devfreq/mtk-cci-devfreq.c
+@@ -5,6 +5,8 @@
+ 
+ #include <linux/clk.h>
+ #include <linux/devfreq.h>
++#include <linux/interconnect.h>
++#include <linux/math64.h>
+ #include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -27,8 +29,11 @@ struct mtk_ccifreq_drv {
+ 	struct regulator *sram_reg;
+ 	struct clk *cci_clk;
+ 	struct clk *inter_clk;
++	struct icc_path *icc_path;
+ 	int inter_voltage;
+ 	unsigned long pre_freq;
++	unsigned long min_freq;
++	unsigned long max_freq;
+ 	/* Avoid race condition for regulators between notify and policy */
+ 	struct mutex reg_lock;
+ 	struct notifier_block opp_nb;
+@@ -122,6 +127,27 @@ static int mtk_ccifreq_set_voltage(struct mtk_ccifreq_drv *drv, int new_voltage)
+ 	return 0;
+ }
+ 
++static void mtk_ccifreq_set_bw(struct mtk_ccifreq_drv *drv, unsigned long freq)
++{
++	u32 bw_kbps;
++
++	if (!drv->icc_path)
++		return;
++
++	if (drv->max_freq <= drv->min_freq || freq <= drv->min_freq) {
++		bw_kbps = 500000;
++	} else if (freq >= drv->max_freq) {
++		bw_kbps = 8000000;
++	} else {
++		u64 delta = freq - drv->min_freq;
++		u64 span = drv->max_freq - drv->min_freq;
++
++		bw_kbps = 500000U + (u32)div64_u64(7500000ULL * delta, span);
++	}
++
++	icc_set_bw(drv->icc_path, bw_kbps, bw_kbps);
++}
++
+ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
+ 			      u32 flags)
+ {
+@@ -206,6 +232,7 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
+ 	}
+ 
+ 	drv->pre_freq = *freq;
++	mtk_ccifreq_set_bw(drv, *freq);
+ 	mutex_unlock(&drv->reg_lock);
+ 
+ 	return 0;
+@@ -315,6 +342,14 @@ static int mtk_ccifreq_probe(struct platform_device *pdev)
+ 					       drv->soc_data->proc_max_volt),
+ 					   drv->soc_data->min_volt_shift);
+ 
++	drv->icc_path = devm_of_icc_get(dev, NULL);
++	if (IS_ERR(drv->icc_path)) {
++		ret = PTR_ERR(drv->icc_path);
++		if (ret == -EPROBE_DEFER)
++			goto out_free_resources;
++		drv->icc_path = NULL;
++	}
++
+ 	ret = clk_prepare_enable(drv->cci_clk);
+ 	if (ret)
+ 		goto out_free_resources;
+@@ -325,6 +360,13 @@ static int mtk_ccifreq_probe(struct platform_device *pdev)
+ 		goto out_disable_cci_clk;
+ 	}
+ 
++	rate = 0;
++	opp = dev_pm_opp_find_freq_ceil(dev, &rate);
++	if (!IS_ERR(opp)) {
++		drv->min_freq = rate;
++		dev_pm_opp_put(opp);
++	}
++
+ 	rate = clk_get_rate(drv->inter_clk);
+ 	opp = dev_pm_opp_find_freq_ceil(dev, &rate);
+ 	if (IS_ERR(opp)) {
+@@ -343,6 +385,7 @@ static int mtk_ccifreq_probe(struct platform_device *pdev)
+ 		goto out_remove_opp_table;
+ 	}
+ 
++	drv->max_freq = rate;
+ 	opp_volt = dev_pm_opp_get_voltage(opp);
+ 	dev_pm_opp_put(opp);
+ 	ret = mtk_ccifreq_set_voltage(drv, opp_volt);
+@@ -351,6 +394,7 @@ static int mtk_ccifreq_probe(struct platform_device *pdev)
+ 			opp_volt);
+ 		goto out_remove_opp_table;
+ 	}
++	mtk_ccifreq_set_bw(drv, drv->max_freq);
+ 
+ 	passive_data = devm_kzalloc(dev, sizeof(*passive_data), GFP_KERNEL);
+ 	if (!passive_data) {
+diff --git a/drivers/mmc/host/mtk-sd.c b/drivers/mmc/host/mtk-sd.c
+index 01ea3ad..8198b90 100644
+--- a/drivers/mmc/host/mtk-sd.c
++++ b/drivers/mmc/host/mtk-sd.c
+@@ -523,9 +523,18 @@ struct msdc_host {
+ 	struct msdc_tune_para def_tune_para; /* default tune setting */
+ 	struct msdc_tune_para saved_tune_para; /* tune result of CMD21/CMD19 */
+ 	struct cqhci_host *cq_host;
++	struct regulator *vcore_reg;
+ 	u32 cq_ssc1_time;
+ };
+ 
++static void msdc_vcore_disable(void *data)
++{
++	struct regulator *reg = data;
++
++	regulator_set_voltage(reg, 725000, 800000);
++	regulator_disable(reg);
++}
++
+ static const struct mtk_mmc_compatible mt2701_compat = {
+ 	.clk_div_bits = 12,
+ 	.recheck_sdio_irq = true,
+@@ -3016,6 +3025,28 @@ static int msdc_drv_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	host->vcore_reg = devm_regulator_get_optional(&pdev->dev, "vcore");
++	if (IS_ERR(host->vcore_reg)) {
++		ret = PTR_ERR(host->vcore_reg);
++		if (ret == -ENODEV)
++			host->vcore_reg = NULL;
++		else
++			return dev_err_probe(&pdev->dev, ret,
++					     "Cannot get vcore regulator\n");
++	}
++	if (host->vcore_reg) {
++		ret = regulator_set_voltage(host->vcore_reg, 800000, 800000);
++		if (ret)
++			return ret;
++		ret = regulator_enable(host->vcore_reg);
++		if (ret)
++			return ret;
++		ret = devm_add_action_or_reset(&pdev->dev, msdc_vcore_disable,
++					       host->vcore_reg);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = msdc_of_clock_parse(pdev, host);
+ 	if (ret)
+ 		return ret;
+@@ -3323,6 +3354,8 @@ static int msdc_runtime_suspend(struct device *dev)
+ 		sdr_set_bits(host->base + SDC_STS, SDC_STS_SPM_RESOURCE_RELEASE);
+ 
+ 	msdc_gate_clock(host);
++	if (host->vcore_reg)
++		regulator_set_voltage(host->vcore_reg, 725000, 800000);
+ 	return 0;
+ }
+ 
+@@ -3332,6 +3365,12 @@ static int msdc_runtime_resume(struct device *dev)
+ 	struct msdc_host *host = mmc_priv(mmc);
+ 	int ret;
+ 
++	if (host->vcore_reg) {
++		ret = regulator_set_voltage(host->vcore_reg, 800000, 800000);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = msdc_ungate_clock(host);
+ 	if (ret)
+ 		return ret;
+diff --git a/drivers/soc/mediatek/mtk-dvfsrc.c b/drivers/soc/mediatek/mtk-dvfsrc.c
+index e8cdee8..c652b8d 100644
+--- a/drivers/soc/mediatek/mtk-dvfsrc.c
++++ b/drivers/soc/mediatek/mtk-dvfsrc.c
+@@ -8,13 +8,16 @@
+ #include <linux/arm-smccc.h>
+ #include <linux/bitfield.h>
+ #include <linux/clk.h>
++#include <linux/io.h>
+ #include <linux/iopoll.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/of_address.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/soc/mediatek/dvfsrc.h>
+ #include <linux/soc/mediatek/mtk_sip_svc.h>
++#include <linux/sysfs.h>
+ 
+ /* DVFSRC_BASIC_CONTROL */
+ #define DVFSRC_V4_BASIC_CTRL_OPP_COUNT	GENMASK(26, 20)
+@@ -57,6 +60,38 @@
+ #define MTK_SIP_DVFSRC_INIT		0x0
+ #define MTK_SIP_DVFSRC_START		0x1
+ 
++/* MT6771 SPM / VcoreFS SiP SMC interface */
++#define MTK_SIP_KERNEL_SPM_FIRMWARE_STATUS	0xC200021B
++#define MTK_SIP_KERNEL_SPM_VCOREFS_ARGS		0xC2000220
++#define MTK_SIP_KERNEL_SPM_ARGS			0xC2000228
++
++#define SPM_ARGS_SPMFW_IDX		0
++#define SPM_ARGS_SPMFW_INIT		1
++
++#define VCOREFS_SMC_CMD_0		0
++#define VCOREFS_SMC_CMD_1		1
++#define VCOREFS_SMC_CMD_2		2
++#define VCOREFS_SMC_CMD_3		3
++
++#define SPM_FLAG_RUN_COMMON_SCENARIO	BIT(10)
++#define SPM_FLAG_DISABLE_MMSYS_DVFS	BIT(15)
++
++#define SPMFW_LP4X_2CH_3733		0
++#define SPMFW_LP4X_2CH_3200		1
++#define SPMFW_LP3_1CH_1866		2
++#define SPMFW_LP4_2CH_2400		3
++
++#define MT6771_EMI_CONA_BASE		0x10219000
++#define MT6771_DRAMC_AO_CHA_BASE	0x1022a000
++#define MT6771_DDRPHY_AO_CHA_BASE	0x10228000
++#define MT6771_SPMFW_FALLBACK_BASE	0x77ff0000ULL
++#define MT6771_SPMFW_FALLBACK_SIZE	0x10000ULL
++
++#define MT6771_VCORE_BASE_UV		500000
++#define MT6771_VCORE_STEP_UV		6250
++#define MT6771_VCORE_UV_TO_PMIC(uv) \
++	((((uv) - MT6771_VCORE_BASE_UV) + (MT6771_VCORE_STEP_UV - 1)) / MT6771_VCORE_STEP_UV)
++
+ enum mtk_dvfsrc_bw_type {
+ 	DVFSRC_BW_AVG,
+ 	DVFSRC_BW_PEAK,
+@@ -85,12 +120,19 @@ struct mtk_dvfsrc {
+ 	const struct dvfsrc_opp_desc *curr_opps;
+ 	void __iomem *regs;
+ 	int dram_type;
++	u32 low_vcore_uv;
++	u32 emi_cona;
++	u32 segcode;
++	u32 boot_shu;
++	u32 shu_rates[3];
++	bool passthrough;
+ };
+ 
+ struct dvfsrc_soc_data {
+ 	const int *regs;
+ 	const u8 *bw_units;
+ 	const bool has_emi_ddr;
++	const bool use_spm_vcorefs;
+ 	const struct dvfsrc_opp_desc *opps_desc;
+ 	u32 (*calc_dram_bw)(struct mtk_dvfsrc *dvfsrc, enum mtk_dvfsrc_bw_type type, u64 bw);
+ 	u32 (*get_target_level)(struct mtk_dvfsrc *dvfsrc);
+@@ -291,8 +333,13 @@ static u32 dvfsrc_get_current_level_v1(struct mtk_dvfsrc *dvfsrc)
+ {
+ 	u32 val = dvfsrc_readl(dvfsrc, DVFSRC_LEVEL);
+ 	u32 current_level = FIELD_GET(DVFSRC_V1_LEVEL_CURRENT_LEVEL, val);
++	u32 level;
+ 
+-	return ffs(current_level) - 1;
++	if (!current_level)
++		return 0;
++
++	level = ffs(current_level) - 1;
++	return min(level, dvfsrc->curr_opps->num_opp - 1);
+ }
+ 
+ static u32 dvfsrc_get_target_level_v2(struct mtk_dvfsrc *dvfsrc)
+@@ -563,6 +610,9 @@ int mtk_dvfsrc_send_request(const struct device *dev, u32 cmd, u64 data)
+ 	bool state;
+ 	int ret;
+ 
++	if (dvfsrc->passthrough)
++		return 0;
++
+ 	dev_dbg(dvfsrc->dev, "cmd: %d, data: %llu\n", cmd, data);
+ 
+ 	switch (cmd) {
+@@ -632,6 +682,11 @@ int mtk_dvfsrc_query_info(const struct device *dev, u32 cmd, int *data)
+ {
+ 	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
+ 
++	if (dvfsrc->passthrough) {
++		*data = 0;
++		return 0;
++	}
++
+ 	switch (cmd) {
+ 	case MTK_DVFSRC_CMD_VCORE_LEVEL:
+ 		*data = dvfsrc->dvd->get_vcore_level(dvfsrc);
+@@ -647,6 +702,306 @@ int mtk_dvfsrc_query_info(const struct device *dev, u32 cmd, int *data)
+ }
+ EXPORT_SYMBOL(mtk_dvfsrc_query_info);
+ 
++static u32 mt6771_read_shu_rate(void __iomem *ddrphy, u32 shu)
++{
++	u32 sdm_pcw = readl(ddrphy + 0xd94 + 0x500 * shu) >> 16;
++	u32 prediv = (readl(ddrphy + 0xda0 + 0x500 * shu) >> 18) & 0x3;
++	u32 posdiv = readl(ddrphy + 0xda0 + 0x500 * shu) & 0x7;
++	u32 ckdiv4 = (readl(ddrphy + 0xd18 + 0x500 * shu) >> 27) & 0x1;
++
++	return (((52 >> prediv) * (sdm_pcw >> 8)) >> posdiv) >> ckdiv4;
++}
++
++static void mt6771_detect_dram_and_efuse(struct mtk_dvfsrc *dvfsrc,
++					 int *spmfw_idx, u32 *low_uv)
++{
++	struct device *dev = dvfsrc->dev;
++	struct device_node *chosen;
++	void __iomem *emi, *dramc, *ddrphy;
++	u32 segcode = 0, soc_efuse = 0, emi_cona = 0;
++	u32 shu = 0, ch_num = 2, max_rate = 0;
++	int i;
++
++	*low_uv = 725000;
++	*spmfw_idx = SPMFW_LP4X_2CH_3733;
++
++	chosen = of_find_node_by_path("/chosen");
++	if (chosen) {
++		int len = 0;
++		const __le32 *tags = of_get_property(chosen, "atag,devinfo", &len);
++
++		if (tags && len >= 4) {
++			u32 cnt = le32_to_cpu(tags[0]);
++
++			if (cnt > 65 && len >= 4 + (cnt * sizeof(u32))) {
++				segcode = le32_to_cpu(tags[1 + 30]);
++				soc_efuse = (le32_to_cpu(tags[1 + 65]) >> 12) & 0x3;
++				if (soc_efuse == 1)
++					*low_uv = 700000;
++			}
++		}
++		of_node_put(chosen);
++	}
++
++	emi = ioremap(MT6771_EMI_CONA_BASE, 0x100);
++	dramc = ioremap(MT6771_DRAMC_AO_CHA_BASE, 0x1000);
++	ddrphy = ioremap(MT6771_DDRPHY_AO_CHA_BASE, 0x2000);
++	if (emi) {
++		emi_cona = readl(emi);
++		ch_num = (((emi_cona >> 8) & 0x3) == 0) ? 1 : 2;
++		iounmap(emi);
++	}
++	if (dramc && ddrphy) {
++		shu = (readl(dramc + 0xe4) & 0x6) >> 1;
++		if (shu > 2)
++			shu = 0;
++
++		for (i = 0; i < 3; i++) {
++			dvfsrc->shu_rates[i] = mt6771_read_shu_rate(ddrphy, i);
++			max_rate = max(max_rate, dvfsrc->shu_rates[i]);
++		}
++
++		if (ch_num == 1) {
++			*spmfw_idx = SPMFW_LP3_1CH_1866;
++		} else if (max_rate == 3588 && !(segcode & 0x20)) {
++			*spmfw_idx = SPMFW_LP4X_2CH_3733;
++		} else if (max_rate == 3588 || max_rate == 3198) {
++			*spmfw_idx = SPMFW_LP4X_2CH_3200;
++		} else if (max_rate == 2392) {
++			*spmfw_idx = SPMFW_LP4_2CH_2400;
++		} else {
++			*spmfw_idx = !(segcode & 0x20) ?
++				     SPMFW_LP4X_2CH_3733 : SPMFW_LP4X_2CH_3200;
++		}
++	}
++	if (ddrphy)
++		iounmap(ddrphy);
++	if (dramc)
++		iounmap(dramc);
++
++	dvfsrc->emi_cona = emi_cona;
++	dvfsrc->segcode = segcode;
++	dvfsrc->boot_shu = shu;
++
++	dev_info(dev,
++		 "MT6771 fuse/dram: seg=0x%x efuse=%u emi_cona=0x%x ch=%u low_vcore=%u shu=%u rates=%u/%u/%u spmfw_idx=%d\n",
++		 segcode, soc_efuse, emi_cona, ch_num, *low_uv, shu,
++		 dvfsrc->shu_rates[0], dvfsrc->shu_rates[1],
++		 dvfsrc->shu_rates[2], *spmfw_idx);
++}
++
++static int mt6771_ensure_spmfw(struct device *dev)
++{
++	struct arm_smccc_res ares;
++	struct device_node *np;
++	struct resource res;
++	phys_addr_t r_base = MT6771_SPMFW_FALLBACK_BASE;
++	size_t r_size = MT6771_SPMFW_FALLBACK_SIZE;
++	phys_addr_t fw_base = 0;
++	size_t fw_size = 0;
++	u8 *buf;
++
++	arm_smccc_smc(MTK_SIP_KERNEL_SPM_FIRMWARE_STATUS, 0, 0, 0, 0, 0, 0, 0, &ares);
++	if (ares.a0 == 1)
++		return 0;
++
++	np = of_find_node_by_name(NULL, "mblock-9-SPM-reserved");
++	if (np) {
++		if (!of_address_to_resource(np, 0, &res)) {
++			r_base = res.start;
++			r_size = resource_size(&res);
++		}
++		of_node_put(np);
++	}
++
++	buf = memremap(r_base, r_size, MEMREMAP_WB);
++	if (!buf)
++		return -ENODEV;
++
++	if (!memcmp(buf, "2MPS", 4)) {
++		fw_base = r_base;
++		fw_size = r_size;
++	} else if (r_size > 0x204 && !memcmp(buf, "\x88\x16\x88\x58", 4) &&
++		   !memcmp(buf + 0x200, "2MPS", 4)) {
++		fw_base = r_base + 0x200;
++		fw_size = r_size - 0x200;
++	} else {
++		dev_warn(dev, "spmfw not loaded in ATF (%ld) and no SPM2 magic at %pa\n",
++			 (long)ares.a0, &r_base);
++		memunmap(buf);
++		return -ENODEV;
++	}
++	memunmap(buf);
++
++	arm_smccc_smc(MTK_SIP_KERNEL_SPM_ARGS, SPM_ARGS_SPMFW_INIT,
++		      fw_base, fw_size, 0, 0, 0, 0, &ares);
++	arm_smccc_smc(MTK_SIP_KERNEL_SPM_FIRMWARE_STATUS, 0, 0, 0, 0, 0, 0, 0, &ares);
++	if (ares.a0 != 1) {
++		dev_warn(dev, "MTK_SIP_KERNEL_SPM_ARGS(SPMFW_INIT) did not ready ATF spmfw (%ld)\n",
++			 (long)ares.a0);
++		return -ENODEV;
++	}
++
++	return 0;
++}
++
++static void mt6771_dvfsrc_hw_init(struct mtk_dvfsrc *dvfsrc)
++{
++	void __iomem *base = dvfsrc->regs;
++
++	if (dvfsrc->dram_type == SPMFW_LP3_1CH_1866) {
++		writel(0x00100000, base + 0xE0);
++		writel(0x00210011, base + 0xE4);
++		writel(0x01100100, base + 0xE8);
++		writel(0x01210111, base + 0xEC);
++		writel(0x02100200, base + 0xF0);
++		writel(0x02210211, base + 0xF4);
++		writel(0x03210321, base + 0xF8);
++		writel(0x03210321, base + 0xFC);
++
++		writel(0x26, base + 0x24);
++		writel(0x32, base + 0x28);
++		writel(0x38, base + 0x30);
++		writel(0x80C0, base + 0x34);
++		writel(0x80C0, base + 0x68);
++	} else if (dvfsrc->dram_type == SPMFW_LP4X_2CH_3200) {
++		writel(0x00100000, base + 0xE0);
++		writel(0x00210020, base + 0xE4);
++		writel(0x01100100, base + 0xE8);
++		writel(0x01210120, base + 0xEC);
++		writel(0x02100200, base + 0xF0);
++		writel(0x02210220, base + 0xF4);
++		writel(0x03210321, base + 0xF8);
++		writel(0x03210321, base + 0xFC);
++
++		writel(0x32, base + 0x24);
++		writel(0x4C, base + 0x28);
++		writel(0x38, base + 0x30);
++		writel(0x80C0, base + 0x34);
++		writel(0x80C0, base + 0x68);
++	} else {
++		/* SPMFW_LP4X_2CH_3733 / SPMFW_LP4_2CH_2400 (CASE2) */
++		writel(0x00100000, base + 0xE0);
++		writel(0x00210011, base + 0xE4);
++		writel(0x01100100, base + 0xE8);
++		writel(0x01210111, base + 0xEC);
++		writel(0x02100200, base + 0xF0);
++		writel(0x02210211, base + 0xF4);
++		writel(0x03210321, base + 0xF8);
++		writel(0x03210321, base + 0xFC);
++
++		writel(0x32, base + 0x24);
++		writel(0x66, base + 0x28);
++		writel(0x80F8, base + 0x30);
++		writel(0x0, base + 0x34);
++		writel(0x80C0, base + 0x68);
++	}
++
++	writel(0x0000001C, base + 0x604);
++	writel(0x00000013, base + 0xD8);
++	writel(0x00000000, base + 0x9C);
++
++	writel(0x00290209, base + 0x0C);
++	writel(0x00000000, base + 0x10);
++	writel(0x00150000, base + 0x48);
++
++	writel(0x0000407F, base + 0x180);
++	writel(0x09000000, base + 0x14);
++	writel(0x00400000, base + 0x300);
++	writel(0x0000C07B, base + 0x00);
++	writel(0x0000017B, base + 0x00);
++}
++
++static int mt6771_spm_dvfsrc_probe(struct platform_device *pdev,
++				   struct mtk_dvfsrc *dvfsrc)
++{
++	struct arm_smccc_res ares;
++	u32 low_uv, low_vsel, high_vsel;
++	int spmfw_idx, ret;
++
++	mt6771_detect_dram_and_efuse(dvfsrc, &spmfw_idx, &low_uv);
++	dvfsrc->dram_type = spmfw_idx;
++	dvfsrc->low_vcore_uv = low_uv;
++	dvfsrc->curr_opps = &dvfsrc->dvd->opps_desc[spmfw_idx];
++
++	ret = mt6771_ensure_spmfw(&pdev->dev);
++	if (ret) {
++		dvfsrc->passthrough = true;
++		platform_set_drvdata(pdev, dvfsrc);
++		return devm_of_platform_populate(&pdev->dev);
++	}
++
++	arm_smccc_smc(MTK_SIP_KERNEL_SPM_ARGS, SPM_ARGS_SPMFW_IDX,
++		      spmfw_idx, 0, 0, 0, 0, 0, &ares);
++
++	low_vsel = MT6771_VCORE_UV_TO_PMIC(low_uv);
++	high_vsel = MT6771_VCORE_UV_TO_PMIC(800000);
++	arm_smccc_smc(MTK_SIP_KERNEL_SPM_VCOREFS_ARGS, VCOREFS_SMC_CMD_3,
++		      0, low_vsel, 0, 0, 0, 0, &ares);
++	arm_smccc_smc(MTK_SIP_KERNEL_SPM_VCOREFS_ARGS, VCOREFS_SMC_CMD_3,
++		      1, high_vsel, 0, 0, 0, 0, &ares);
++
++	arm_smccc_smc(MTK_SIP_KERNEL_SPM_VCOREFS_ARGS, VCOREFS_SMC_CMD_0,
++		      0, 0, 0, 0, 0, 0, &ares);
++
++	arm_smccc_smc(MTK_SIP_KERNEL_SPM_VCOREFS_ARGS, VCOREFS_SMC_CMD_1,
++		      SPM_FLAG_RUN_COMMON_SCENARIO | SPM_FLAG_DISABLE_MMSYS_DVFS,
++		      0, 0, 0, 0, 0, &ares);
++
++	mt6771_dvfsrc_hw_init(dvfsrc);
++
++	platform_set_drvdata(pdev, dvfsrc);
++	ret = devm_of_platform_populate(&pdev->dev);
++	if (ret)
++		return dev_err_probe(&pdev->dev, ret, "Failed to populate child devices\n");
++
++	dev_info(&pdev->dev,
++		 "MT6771 SPM DVFSRC active: idx=%d low_uv=%u level=0x%x ctrl=0x%x qos=0x%x\n",
++		 spmfw_idx, low_uv,
++		 readl(dvfsrc->regs + 0xDC),
++		 readl(dvfsrc->regs + 0x00),
++		 readl(dvfsrc->regs + 0x180));
++	return 0;
++}
++
++static ssize_t dvfsrc_status_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
++	u32 lvl = readl(dvfsrc->regs + 0xDC);
++
++	return sysfs_emit(buf,
++			  "dram_type=%d low_vcore_uv=%u passthrough=%d seg=0x%x emi_cona=0x%x\n"
++			  "boot_shu=%u shu_rates=%u/%u/%u rec_cnt=0x%x\n"
++			  "level=0x%08x (cur_opp_bit=0x%x in_prog=0x%x)\n"
++			  "basic_ctrl=0x%08x sw_req=0x%08x sw_req2=0x%08x force=0x%08x\n"
++			  "sw_bw0=%u qos0_th=0x%x qos1_th=0x%x qos_en=0x%x md2spm0=0x%x\n",
++			  dvfsrc->dram_type, dvfsrc->low_vcore_uv,
++			  dvfsrc->passthrough, dvfsrc->segcode, dvfsrc->emi_cona,
++			  dvfsrc->boot_shu, dvfsrc->shu_rates[0],
++			  dvfsrc->shu_rates[1], dvfsrc->shu_rates[2],
++			  readl(dvfsrc->regs + 0x4F0),
++			  lvl, lvl >> 16, lvl & 0xFFFF,
++			  readl(dvfsrc->regs + 0x00),
++			  readl(dvfsrc->regs + 0x04),
++			  readl(dvfsrc->regs + 0x08),
++			  readl(dvfsrc->regs + 0x300),
++			  readl(dvfsrc->regs + 0x160),
++			  readl(dvfsrc->regs + 0x24),
++			  readl(dvfsrc->regs + 0x28),
++			  readl(dvfsrc->regs + 0x180),
++			  readl(dvfsrc->regs + 0x30));
++}
++static DEVICE_ATTR_RO(dvfsrc_status);
++
++static struct attribute *mtk_dvfsrc_attrs[] = {
++	&dev_attr_dvfsrc_status.attr,
++	NULL,
++};
++static const struct attribute_group mtk_dvfsrc_group = {
++	.attrs = mtk_dvfsrc_attrs,
++};
++
+ static int mtk_dvfsrc_probe(struct platform_device *pdev)
+ {
+ 	struct arm_smccc_res ares;
+@@ -669,6 +1024,13 @@ static int mtk_dvfsrc_probe(struct platform_device *pdev)
+ 		return dev_err_probe(&pdev->dev, PTR_ERR(dvfsrc->clk),
+ 				     "Couldn't get and enable DVFSRC clock\n");
+ 
++	if (dvfsrc->dvd->use_spm_vcorefs) {
++		ret = mt6771_spm_dvfsrc_probe(pdev, dvfsrc);
++		if (ret)
++			return ret;
++		return devm_device_add_group(&pdev->dev, &mtk_dvfsrc_group);
++	}
++
+ 	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,
+ 		      0, 0, 0, 0, 0, 0, &ares);
+ 	if (ares.a0)
+@@ -855,7 +1217,48 @@ static const struct dvfsrc_soc_data mt8196_data = {
+ 	.bw_min_constraints = dvfsrc_bw_min_constr_none,
+ };
+ 
++static const struct dvfsrc_opp dvfsrc_opp_mt6771_case2[] = {
++	{ 0, 0 }, { 0, 1 }, { 1, 1 }, { 1, 2 },
++};
++
++static const struct dvfsrc_opp_desc dvfsrc_opp_mt6771_desc[] = {
++	[SPMFW_LP4X_2CH_3733] = {
++		.opps = dvfsrc_opp_mt6771_case2,
++		.num_opp = ARRAY_SIZE(dvfsrc_opp_mt6771_case2),
++	},
++	[SPMFW_LP4X_2CH_3200] = {
++		.opps = dvfsrc_opp_mt8183_lp4,
++		.num_opp = ARRAY_SIZE(dvfsrc_opp_mt8183_lp4),
++	},
++	[SPMFW_LP3_1CH_1866] = {
++		.opps = dvfsrc_opp_mt6771_case2,
++		.num_opp = ARRAY_SIZE(dvfsrc_opp_mt6771_case2),
++	},
++	[SPMFW_LP4_2CH_2400] = {
++		.opps = dvfsrc_opp_mt6771_case2,
++		.num_opp = ARRAY_SIZE(dvfsrc_opp_mt6771_case2),
++	},
++};
++
++static const struct dvfsrc_soc_data mt6771_data = {
++	.opps_desc = dvfsrc_opp_mt6771_desc,
++	.regs = dvfsrc_mt8183_regs,
++	.use_spm_vcorefs = true,
++	.calc_dram_bw = dvfsrc_calc_dram_bw_v1,
++	.get_target_level = dvfsrc_get_target_level_v1,
++	.get_current_level = dvfsrc_get_current_level_v1,
++	.get_vcore_level = dvfsrc_get_vcore_level_v1,
++	.set_dram_bw = dvfsrc_set_dram_bw_v1,
++	.set_opp_level = dvfsrc_set_opp_level_v1,
++	.set_vcore_level = dvfsrc_set_vcore_level_v1,
++	.wait_for_opp_level = dvfsrc_wait_for_opp_level_v1,
++	.wait_for_vcore_level = dvfsrc_wait_for_vcore_level_v1,
++	.bw_max_constraints = dvfsrc_bw_max_constr_v1,
++	.bw_min_constraints = dvfsrc_bw_min_constr_none,
++};
++
+ static const struct of_device_id mtk_dvfsrc_of_match[] = {
++	{ .compatible = "mediatek,mt6771-dvfsrc", .data = &mt6771_data },
+ 	{ .compatible = "mediatek,mt6893-dvfsrc", .data = &mt6893_data },
+ 	{ .compatible = "mediatek,mt8183-dvfsrc", .data = &mt8183_data },
+ 	{ .compatible = "mediatek,mt8195-dvfsrc", .data = &mt8195_data },
