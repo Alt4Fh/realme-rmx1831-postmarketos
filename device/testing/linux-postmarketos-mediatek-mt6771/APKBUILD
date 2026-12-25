@@ -1,7 +1,7 @@
 maintainer="Jack 'Kekzoz' Knightly <J__A__K@hotmail.com>"
 pkgname=linux-postmarketos-mediatek-mt6771
 pkgver=7.3_rc3
-pkgrel=93
+pkgrel=94
 pkgdesc="Upstream kernel for MT6771-based devices"
 arch="aarch64"
 url="https://git.kernel.org"
@@ -67,6 +67,8 @@ source="https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/snapsho
 	0043-drm-panfrost-tune-devfreq-responsiveness.patch
 	0044-media-mtk-mdp3-use-runtime-pm-autosuspend.patch
 	0045-arm64-dts-mediatek-mt6771-rmx1831-lis2hh12-4wire.patch
+	0046-arm64-dts-mediatek-mt6771-rmx1831-overclock.patch
+	0047-soc-mediatek-dvfsrc-add-mt6771-ram-oc.patch
 	config-${pkgname#linux-}.$arch
 	mtk-consys-7.3.tar.gz
 "
@@ -185,6 +187,8 @@ fa45a6d9cbdbde634c03e8370aeefd21185fd4300cd77fcfc4aee4e828cf8118facc1b40a682ac80
 48f65ec5ef9c7233967af8052ffae9d7d147740ad8ebb7aee38948d743e1ad7d2164381b3c8e2c1455d7ce652d28e876facc4e98846a91bcaed84aa4a8d13db7  0044-media-mtk-mdp3-use-runtime-pm-autosuspend.patch
 35ea7fd38412f5025645c7f41348abf4ab0dffe283e719945014beee356f25fb5bfde83ef0e641a3cc3ff0de15b545f40d1232fc04c1dcef28dc39817d58c309  0043-drm-panfrost-tune-devfreq-responsiveness.patch
 8e2cce0f761693faac80149bc79af7f0a1b3a3ed19f410bfb672aa20ac5110428765f4c6667e8126aaf95234b5e28817163bbaa3bdc5a99fdf98cc95ef2a6c0e  0045-arm64-dts-mediatek-mt6771-rmx1831-lis2hh12-4wire.patch
+65e9d7abd4d6e445e4b8bed2ca6884c07eaf80f7f2457a554f8f9079d9d24d348ba00f1a0b0c7f17c8247705feb6e4f0fce75de2b5825396e339f853eba32777  0046-arm64-dts-mediatek-mt6771-rmx1831-overclock.patch
+da36647ce0a2924033cd6b3484c1bf01d36ed8de407511d818a7699f9b69c399054d049ff4cd86781a1f395fc9f2202ab218cf710a79808de8a0f07754e14f9e  0047-soc-mediatek-dvfsrc-add-mt6771-ram-oc.patch
 d8134e5ba026f3d96523edcd93ecad3a8351aa23396a0371ee8d670bb94229da1f4eac020ca427b7ad20a97bcb909ece26641dfa20a38cb02c08975d631c5fb5  config-postmarketos-mediatek-mt6771.aarch64
 76616acf799cc0dc63b998a4ca17a7b3f4665d42bfc991a305dba2cb790ba7b212b025c95a2e8d80d794a37a2245d53ed270ab9033e8dbaad5472318bf6cd3ec  mtk-consys-7.3.tar.gz
 "

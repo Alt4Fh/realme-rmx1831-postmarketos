@@ -1,0 +1,318 @@
+--- a/drivers/soc/mediatek/mtk-dvfsrc.c
++++ b/drivers/soc/mediatek/mtk-dvfsrc.c
+@@ -8,9 +8,11 @@
+ #include <linux/arm-smccc.h>
+ #include <linux/bitfield.h>
+ #include <linux/clk.h>
++#include <linux/delay.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/of_platform.h>
+@@ -18,6 +20,7 @@
+ #include <linux/soc/mediatek/dvfsrc.h>
+ #include <linux/soc/mediatek/mtk_sip_svc.h>
+ #include <linux/sysfs.h>
++#include <linux/workqueue.h>
+ 
+ /* DVFSRC_BASIC_CONTROL */
+ #define DVFSRC_V4_BASIC_CTRL_OPP_COUNT	GENMASK(26, 20)
+@@ -84,9 +87,25 @@
+ #define MT6771_EMI_CONA_BASE		0x10219000
+ #define MT6771_DRAMC_AO_CHA_BASE	0x1022a000
+ #define MT6771_DDRPHY_AO_CHA_BASE	0x10228000
++#define MT6771_DRAMC_STATUS_REG		0x0e4
++#define MT6771_DRAMC_SHU_MASK		GENMASK(2, 1)
++#define MT6771_DDRPHY_SHU0_PCW0		0xd94
++#define MT6771_DDRPHY_SHU0_PCW1		0xd9c
++#define MT6771_DDRPHY_SHU0_D94_LOW	0x00000002U
++#define MT6771_SHU0_PCW_MIN		0x5cU	/* 1196 MHz */
++#define MT6771_SHU0_PCW_MAX		0xc0U	/* 2496 MHz */
++#define MT6771_SHU0_STOCK_MHZ		1859U
++#define MT6771_SHU0_OC_MHZ		2314U
++#define MT6771_SHU0_STEP_MAX		7U	/* <= 91 MHz per step */
++#define MT6771_SHU0_BOOT_DELAY_MS	18000U
+ #define MT6771_SPMFW_FALLBACK_BASE	0x77ff0000ULL
+ #define MT6771_SPMFW_FALLBACK_SIZE	0x10000ULL
+ 
++static unsigned int shu0_mhz;
++module_param(shu0_mhz, uint, 0444);
++MODULE_PARM_DESC(shu0_mhz,
++		 "Optional MT6771 LPDDR4X SHU0 clock target in MHz (0=keep bootloader rate)");
++
+ #define MT6771_VCORE_BASE_UV		500000
+ #define MT6771_VCORE_STEP_UV		6250
+ #define MT6771_VCORE_UV_TO_PMIC(uv) \
+@@ -119,6 +138,12 @@
+ 	const struct dvfsrc_soc_data *dvd;
+ 	const struct dvfsrc_opp_desc *curr_opps;
+ 	void __iomem *regs;
++	void __iomem *dramc;
++	void __iomem *ddrphy;
++	struct mutex ram_oc_lock;
++	struct delayed_work ram_oc_work;
++	u32 target_shu0_mhz;
++	u8 ram_oc_retries;
+ 	int dram_type;
+ 	u32 low_vcore_uv;
+ 	u32 emi_cona;
+@@ -744,8 +769,10 @@
+ 	}
+ 
+ 	emi = ioremap(MT6771_EMI_CONA_BASE, 0x100);
+-	dramc = ioremap(MT6771_DRAMC_AO_CHA_BASE, 0x1000);
+-	ddrphy = ioremap(MT6771_DDRPHY_AO_CHA_BASE, 0x2000);
++	dvfsrc->dramc = devm_ioremap(dev, MT6771_DRAMC_AO_CHA_BASE, 0x1000);
++	dvfsrc->ddrphy = devm_ioremap(dev, MT6771_DDRPHY_AO_CHA_BASE, 0x2000);
++	dramc = dvfsrc->dramc;
++	ddrphy = dvfsrc->ddrphy;
+ 	if (emi) {
+ 		emi_cona = readl(emi);
+ 		ch_num = (((emi_cona >> 8) & 0x3) == 0) ? 1 : 2;
+@@ -774,10 +801,6 @@
+ 				     SPMFW_LP4X_2CH_3733 : SPMFW_LP4X_2CH_3200;
+ 		}
+ 	}
+-	if (ddrphy)
+-		iounmap(ddrphy);
+-	if (dramc)
+-		iounmap(dramc);
+ 
+ 	dvfsrc->emi_cona = emi_cona;
+ 	dvfsrc->segcode = segcode;
+@@ -992,10 +1015,201 @@
+ 			  readl(dvfsrc->regs + 0x180),
+ 			  readl(dvfsrc->regs + 0x30));
+ }
++static int mt6771_wait_shu2_idle(struct mtk_dvfsrc *dvfsrc)
++{
++	int t, streak = 0;
++
++	usleep_range(100000, 120000);
++	for (t = 0; t < 700; t++) {
++		u32 e4 = readl(dvfsrc->dramc + MT6771_DRAMC_STATUS_REG);
++		u32 shu = FIELD_GET(MT6771_DRAMC_SHU_MASK, e4);
++		u32 lvl = dvfsrc_readl(dvfsrc, DVFSRC_LEVEL);
++		u32 bw0 = dvfsrc_readl(dvfsrc, DVFSRC_SW_BW);
++
++		/* Require 5 consecutive quiet samples (~50 ms) in SHU2 with low BW */
++		if (shu == 2U && (lvl & 0xffffU) == 0U &&
++		    (lvl >> 16) == 0x1U && bw0 < 24U) {
++			if (++streak >= 5)
++				return 0;
++		} else {
++			streak = 0;
++		}
++		usleep_range(10000, 12000);
++	}
++
++	return -EBUSY;
++}
++
++static int mt6771_lock_shu0(struct mtk_dvfsrc *dvfsrc, u32 next_hi, u32 orig_sw_req)
++{
++	u32 val = (next_hi << 24) | MT6771_DDRPHY_SHU0_D94_LOW;
++	int t;
++	bool locked = false;
++
++	writel(val, dvfsrc->ddrphy + MT6771_DDRPHY_SHU0_PCW0);
++	writel(val, dvfsrc->ddrphy + MT6771_DDRPHY_SHU0_PCW1);
++	wmb();
++	usleep_range(3000, 4000);
++
++	/* Force OPP3 so SPM/DVFSRC switches into SHU0 and relocks MEMPLL */
++	dvfsrc_set_opp_level_v1(dvfsrc, 3);
++	usleep_range(60000, 75000);
++
++	for (t = 0; t < 100; t++) {
++		u32 e4 = readl(dvfsrc->dramc + MT6771_DRAMC_STATUS_REG);
++		u32 shu = FIELD_GET(MT6771_DRAMC_SHU_MASK, e4);
++		u32 lvl = dvfsrc_readl(dvfsrc, DVFSRC_LEVEL);
++
++		if (shu == 0U && (lvl & 0xffffU) == 0U && (lvl >> 16) == 0x8U) {
++			locked = true;
++			break;
++		}
++		usleep_range(2000, 2500);
++	}
++
++	usleep_range(5000, 8000);
++	dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, orig_sw_req);
++
++	if (!locked)
++		dev_warn(dvfsrc->dev,
++			 "MT6771 SHU0 0x%02x relock timed out (e4=0x%08x lvl=0x%08x)\n",
++			 next_hi,
++			 readl(dvfsrc->dramc + MT6771_DRAMC_STATUS_REG),
++			 dvfsrc_readl(dvfsrc, DVFSRC_LEVEL));
++
++	return 0;
++}
++
++static int mt6771_set_shu0_rate_mhz(struct mtk_dvfsrc *dvfsrc, u32 mhz)
++{
++	u32 target_hi, cur_hi, orig_sw_req;
++	int ret = 0;
++
++	if (!dvfsrc->dvd->use_spm_vcorefs || dvfsrc->passthrough ||
++	    !dvfsrc->dramc || !dvfsrc->ddrphy)
++		return -EOPNOTSUPP;
++
++	target_hi = DIV_ROUND_CLOSEST(mhz, 13U);
++	if (target_hi < MT6771_SHU0_PCW_MIN || target_hi > MT6771_SHU0_PCW_MAX)
++		return -EINVAL;
++
++	mutex_lock(&dvfsrc->ram_oc_lock);
++
++	cur_hi = (readl(dvfsrc->ddrphy + MT6771_DDRPHY_SHU0_PCW0) >> 24) & 0xffU;
++	if (cur_hi == target_hi &&
++	    ((readl(dvfsrc->ddrphy + MT6771_DDRPHY_SHU0_PCW1) >> 24) & 0xffU) == target_hi) {
++		dvfsrc->shu_rates[0] = mt6771_read_shu_rate(dvfsrc->ddrphy, 0);
++		mutex_unlock(&dvfsrc->ram_oc_lock);
++		return 0;
++	}
++
++	orig_sw_req = dvfsrc_readl(dvfsrc, DVFSRC_SW_REQ);
++
++	while (cur_hi != target_hi) {
++		u32 next_hi = cur_hi;
++
++		if (target_hi > cur_hi) {
++			u32 d = target_hi - cur_hi;
++
++			next_hi += min(d, MT6771_SHU0_STEP_MAX);
++		} else {
++			u32 d = cur_hi - target_hi;
++
++			next_hi -= min(d, MT6771_SHU0_STEP_MAX);
++		}
++
++		/* Ensure SW request does not pin SHU0/OPP3 while waiting for SHU2 */
++		dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, 0);
++		ret = mt6771_wait_shu2_idle(dvfsrc);
++		if (ret) {
++			dvfsrc_writel(dvfsrc, DVFSRC_SW_REQ, orig_sw_req);
++			break;
++		}
++
++		mt6771_lock_shu0(dvfsrc, next_hi, orig_sw_req);
++		cur_hi = next_hi;
++		dvfsrc->shu_rates[0] = mt6771_read_shu_rate(dvfsrc->ddrphy, 0);
++	}
++
++	mutex_unlock(&dvfsrc->ram_oc_lock);
++
++	if (!ret)
++		dev_info(dvfsrc->dev, "MT6771 LPDDR4X SHU0 -> %u MHz (%u MT/s, pcw=0x%02x)\n",
++			 dvfsrc->shu_rates[0], dvfsrc->shu_rates[0] * 2U, target_hi);
++
++	return ret;
++}
++
++static void mt6771_ram_oc_work_fn(struct work_struct *work)
++{
++	struct mtk_dvfsrc *dvfsrc = container_of(work, struct mtk_dvfsrc, ram_oc_work.work);
++	int ret;
++
++	ret = mt6771_set_shu0_rate_mhz(dvfsrc, dvfsrc->target_shu0_mhz);
++	if (ret == -EBUSY && dvfsrc->ram_oc_retries < 3) {
++		dvfsrc->ram_oc_retries++;
++		schedule_delayed_work(&dvfsrc->ram_oc_work, msecs_to_jiffies(5000));
++	} else if (ret) {
++		dev_warn(dvfsrc->dev, "MT6771 boot SHU0 target %u MHz failed: %d\n",
++			 dvfsrc->target_shu0_mhz, ret);
++	}
++}
++
++static void mt6771_cancel_ram_oc_work(void *data)
++{
++	struct mtk_dvfsrc *dvfsrc = data;
++
++	cancel_delayed_work_sync(&dvfsrc->ram_oc_work);
++}
++
++static ssize_t dram_shu0_mhz_show(struct device *dev,
++				  struct device_attribute *attr, char *buf)
++{
++	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
++	u32 rate;
++
++	if (!dvfsrc->ddrphy)
++		return -ENODEV;
++
++	mutex_lock(&dvfsrc->ram_oc_lock);
++	rate = mt6771_read_shu_rate(dvfsrc->ddrphy, 0);
++	dvfsrc->shu_rates[0] = rate;
++	mutex_unlock(&dvfsrc->ram_oc_lock);
++
++	return sysfs_emit(buf, "%u\n", rate);
++}
++
++static ssize_t dram_shu0_mhz_store(struct device *dev,
++				   struct device_attribute *attr,
++				   const char *buf, size_t count)
++{
++	struct mtk_dvfsrc *dvfsrc = dev_get_drvdata(dev);
++	unsigned int mhz;
++	int ret;
++
++	if (sysfs_streq(buf, "stock")) {
++		mhz = MT6771_SHU0_STOCK_MHZ;
++	} else if (sysfs_streq(buf, "oc")) {
++		mhz = MT6771_SHU0_OC_MHZ;
++	} else {
++		ret = kstrtouint(buf, 0, &mhz);
++		if (ret)
++			return ret;
++	}
++
++	ret = mt6771_set_shu0_rate_mhz(dvfsrc, mhz);
++	if (ret)
++		return ret;
++
++	return count;
++}
++static DEVICE_ATTR_RW(dram_shu0_mhz);
++
+ static DEVICE_ATTR_RO(dvfsrc_status);
+ 
+ static struct attribute *mtk_dvfsrc_attrs[] = {
+ 	&dev_attr_dvfsrc_status.attr,
++	&dev_attr_dram_shu0_mhz.attr,
+ 	NULL,
+ };
+ static const struct attribute_group mtk_dvfsrc_group = {
+@@ -1014,6 +1228,8 @@
+ 
+ 	dvfsrc->dvd = of_device_get_match_data(&pdev->dev);
+ 	dvfsrc->dev = &pdev->dev;
++	mutex_init(&dvfsrc->ram_oc_lock);
++	INIT_DELAYED_WORK(&dvfsrc->ram_oc_work, mt6771_ram_oc_work_fn);
+ 
+ 	dvfsrc->regs = devm_platform_get_and_ioremap_resource(pdev, 0, NULL);
+ 	if (IS_ERR(dvfsrc->regs))
+@@ -1028,7 +1244,20 @@
+ 		ret = mt6771_spm_dvfsrc_probe(pdev, dvfsrc);
+ 		if (ret)
+ 			return ret;
+-		return devm_device_add_group(&pdev->dev, &mtk_dvfsrc_group);
++		ret = devm_device_add_group(&pdev->dev, &mtk_dvfsrc_group);
++		if (ret)
++			return ret;
++		if (shu0_mhz) {
++			dvfsrc->target_shu0_mhz = shu0_mhz;
++			ret = devm_add_action_or_reset(&pdev->dev,
++						       mt6771_cancel_ram_oc_work,
++						       dvfsrc);
++			if (ret)
++				return ret;
++			schedule_delayed_work(&dvfsrc->ram_oc_work,
++					      msecs_to_jiffies(MT6771_SHU0_BOOT_DELAY_MS));
++		}
++		return 0;
+ 	}
+ 
+ 	arm_smccc_smc(MTK_SIP_DVFSRC_VCOREFS_CONTROL, MTK_SIP_DVFSRC_INIT,

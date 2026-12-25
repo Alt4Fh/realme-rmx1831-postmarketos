@@ -1,0 +1,96 @@
+From: Altaf <altaf@localhost>
+Subject: [PATCH] arm64: dts: mediatek: mt6771-realme-rmx1831: overclock CPU to 2.418/2.21 GHz and GPU to 950 MHz
+
+Empirical MT6771 silicon ceilings on RMX1831 within MT8183 cpufreq 1.15 V limit
+and MT6358 regulator bounds while keeping CCIPLL at 1.196 GHz for eMMC stability:
+- Cortex-A53 cluster0: 2054 / 2106 / 2158 / 2210 / 2262 / 2314 / 2366 / 2418 MHz (up to 1.150 V)
+- Cortex-A73 cluster1: 2210 MHz @ 1.1125 V (hardware ARMPLL_L ceiling)
+- Mali-G72 MP3 GPU: raise vgpu/vsram_gpu caps to 1.150 V and add 950 MHz @ 0.950 V (hardware MFGPLL ceiling)
+- Thermal passive trips: threshold 80 C, target 88 C (below 100/115 C critical)
+
+--- a/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
++++ b/arch/arm64/boot/dts/mediatek/mt6771-realme-rmx1831.dts
+@@ -1392,7 +1392,83 @@
+ 	opp-900000000 {
+ 		opp-hz = /bits/ 64 <900000000>;
+ 		opp-microvolt = <900000>;
+ 		opp-avg-kBps = <8000000>;
+ 		opp-peak-kBps = <16000000>;
+ 	};
+ };
++
++&cluster0_opp {
++	opp0-2054000000 {
++		opp-hz = /bits/ 64 <2054000000>;
++		opp-microvolt = <1037500>;
++		required-opps = <&opp2_15>;
++	};
++	opp0-2106000000 {
++		opp-hz = /bits/ 64 <2106000000>;
++		opp-microvolt = <1068750>;
++		required-opps = <&opp2_15>;
++	};
++	opp0-2158000000 {
++		opp-hz = /bits/ 64 <2158000000>;
++		opp-microvolt = <1100000>;
++		required-opps = <&opp2_15>;
++	};
++	opp0-2210000000 {
++		opp-hz = /bits/ 64 <2210000000>;
++		opp-microvolt = <1125000>;
++		required-opps = <&opp2_15>;
++	};
++	opp0-2262000000 {
++		opp-hz = /bits/ 64 <2262000000>;
++		opp-microvolt = <1137500>;
++		required-opps = <&opp2_15>;
++	};
++	opp0-2314000000 {
++		opp-hz = /bits/ 64 <2314000000>;
++		opp-microvolt = <1150000>;
++		required-opps = <&opp2_15>;
++	};
++	opp0-2366000000 {
++		opp-hz = /bits/ 64 <2366000000>;
++		opp-microvolt = <1150000>;
++		required-opps = <&opp2_15>;
++	};
++	opp0-2418000000 {
++		opp-hz = /bits/ 64 <2418000000>;
++		opp-microvolt = <1150000>;
++		required-opps = <&opp2_15>;
++	};
++};
++
++&cluster1_opp {
++	opp1-2210000000 {
++		opp-hz = /bits/ 64 <2210000000>;
++		opp-microvolt = <1112500>;
++		required-opps = <&opp2_15>;
++	};
++};
++
++&mt6358_vgpu_reg {
++	regulator-max-microvolt = <1150000>;
++};
++
++&mt6358_vsram_gpu_reg {
++	regulator-max-microvolt = <1150000>;
++};
++
++&gpu_opp_table {
++	opp-950000000 {
++		opp-hz = /bits/ 64 <950000000>;
++		opp-microvolt = <950000>;
++		opp-avg-kBps = <8000000>;
++		opp-peak-kBps = <16000000>;
++	};
++};
++
++&threshold {
++	temperature = <80000>;
++};
++
++&target {
++	temperature = <88000>;
++};
