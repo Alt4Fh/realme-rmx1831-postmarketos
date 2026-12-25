@@ -34,7 +34,7 @@
 +#define MT6771_SHU0_STOCK_MHZ		1859U
 +#define MT6771_SHU0_OC_MHZ		2314U
 +#define MT6771_SHU0_STEP_MAX		7U	/* <= 91 MHz per step */
-+#define MT6771_SHU0_BOOT_DELAY_MS	18000U
++#define MT6771_SHU0_BOOT_DELAY_MS	32000U
  #define MT6771_SPMFW_FALLBACK_BASE	0x77ff0000ULL
  #define MT6771_SPMFW_FALLBACK_SIZE	0x10000ULL
  
@@ -83,24 +83,28 @@
  
  	dvfsrc->emi_cona = emi_cona;
  	dvfsrc->segcode = segcode;
-@@ -992,10 +1015,201 @@
+@@ -992,10 +1015,205 @@
  			  readl(dvfsrc->regs + 0x180),
  			  readl(dvfsrc->regs + 0x30));
  }
 +static int mt6771_wait_shu2_idle(struct mtk_dvfsrc *dvfsrc)
 +{
++	u32 qos0_th = readl(dvfsrc->regs + 0x24);
 +	int t, streak = 0;
 +
-+	usleep_range(100000, 120000);
++	if (!qos0_th || qos0_th > 64U)
++		qos0_th = 38U;
++
++	usleep_range(20000, 30000);
 +	for (t = 0; t < 700; t++) {
 +		u32 e4 = readl(dvfsrc->dramc + MT6771_DRAMC_STATUS_REG);
 +		u32 shu = FIELD_GET(MT6771_DRAMC_SHU_MASK, e4);
 +		u32 lvl = dvfsrc_readl(dvfsrc, DVFSRC_LEVEL);
 +		u32 bw0 = dvfsrc_readl(dvfsrc, DVFSRC_SW_BW);
 +
-+		/* Require 5 consecutive quiet samples (~50 ms) in SHU2 with low BW */
++		/* Require 5 consecutive quiet samples (~50 ms) in SHU2 below qos0_th */
 +		if (shu == 2U && (lvl & 0xffffU) == 0U &&
-+		    (lvl >> 16) == 0x1U && bw0 < 24U) {
++		    (lvl >> 16) == 0x1U && bw0 < qos0_th) {
 +			if (++streak >= 5)
 +				return 0;
 +		} else {
@@ -218,9 +222,9 @@
 +	int ret;
 +
 +	ret = mt6771_set_shu0_rate_mhz(dvfsrc, dvfsrc->target_shu0_mhz);
-+	if (ret == -EBUSY && dvfsrc->ram_oc_retries < 3) {
++	if (ret == -EBUSY && dvfsrc->ram_oc_retries < 8) {
 +		dvfsrc->ram_oc_retries++;
-+		schedule_delayed_work(&dvfsrc->ram_oc_work, msecs_to_jiffies(5000));
++		schedule_delayed_work(&dvfsrc->ram_oc_work, msecs_to_jiffies(3000));
 +	} else if (ret) {
 +		dev_warn(dvfsrc->dev, "MT6771 boot SHU0 target %u MHz failed: %d\n",
 +			 dvfsrc->target_shu0_mhz, ret);
@@ -285,7 +289,7 @@
  	NULL,
  };
  static const struct attribute_group mtk_dvfsrc_group = {
-@@ -1014,6 +1228,8 @@
+@@ -1014,6 +1232,8 @@
  
  	dvfsrc->dvd = of_device_get_match_data(&pdev->dev);
  	dvfsrc->dev = &pdev->dev;
@@ -294,7 +298,7 @@
  
  	dvfsrc->regs = devm_platform_get_and_ioremap_resource(pdev, 0, NULL);
  	if (IS_ERR(dvfsrc->regs))
-@@ -1028,7 +1244,20 @@
+@@ -1028,7 +1248,20 @@
  		ret = mt6771_spm_dvfsrc_probe(pdev, dvfsrc);
  		if (ret)
  			return ret;
